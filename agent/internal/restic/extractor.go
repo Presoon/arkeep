@@ -69,9 +69,11 @@ func (e *Extractor) RclonePath() (string, error) {
 
 // SyncthingPath extracts the Syncthing binary for the current platform (if
 // needed) and returns its absolute path. Only agents running with file sync
-// enabled call it, so the others never write the binary to disk.
+// enabled call it, so the others never write the binary to disk. The file is
+// named syncthing-bin because "syncthing" in the state directory is
+// Syncthing's own home directory (agent/internal/syncthing).
 func (e *Extractor) SyncthingPath() (string, error) {
-	return e.extract("syncthing")
+	return e.extractAs("syncthing", "syncthing-bin")
 }
 
 // extract extracts the named binary ("restic", "rclone" or "syncthing") for the
@@ -86,12 +88,18 @@ func (e *Extractor) SyncthingPath() (string, error) {
 //     binary if the process is interrupted mid-write.
 //  4. Set executable permissions (0755) on non-Windows platforms.
 func (e *Extractor) extract(name string) (string, error) {
+	return e.extractAs(name, name)
+}
+
+// extractAs is extract with the file name on disk given separately (without
+// the .exe suffix, which binaryName adds on Windows).
+func (e *Extractor) extractAs(name, file string) (string, error) {
 	srcPath, err := embeddedPath(name)
 	if err != nil {
 		return "", err
 	}
 
-	destPath := filepath.Join(e.stateDir, binaryName(name))
+	destPath := filepath.Join(e.stateDir, binaryName(file))
 
 	// Open the embedded source to get its size for the fast-path check.
 	srcFile, err := embeddedBins.Open(srcPath)
