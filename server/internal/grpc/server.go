@@ -40,6 +40,7 @@ import (
 	"github.com/arkeep-io/arkeep/server/internal/notification"
 	"github.com/arkeep-io/arkeep/server/internal/repositories"
 	"github.com/arkeep-io/arkeep/server/internal/websocket"
+	syncapi "github.com/arkeep-io/arkeep/shared/filesync"
 	proto "github.com/arkeep-io/arkeep/shared/proto"
 	"github.com/google/uuid"
 )
@@ -60,6 +61,16 @@ type QueueNotifier interface {
 	Notify()
 }
 
+// SyncService is implemented by the file-sync service (package filesync). It
+// is told when an agent connects or changes its Syncthing identity, and
+// receives the folder statuses agents report. Defined as an interface to avoid
+// importing the filesync package from the grpc package.
+type SyncService interface {
+	AgentConnected(ctx context.Context, agentID uuid.UUID)
+	AgentSyncChanged(ctx context.Context, agentID uuid.UUID, deviceChanged bool)
+	HandleReport(ctx context.Context, agentID uuid.UUID, report *proto.SyncStatusReport) error
+}
+
 // Server is the gRPC server that handles agent connections.
 // It wraps the generated UnimplementedAgentServiceServer to ensure
 // forward compatibility when new RPCs are added to the proto.
@@ -75,6 +86,7 @@ type Server struct {
 	hub             *websocket.Hub
 	pendingDispatch PendingDispatcher // may be nil in tests that don't need it
 	queue           QueueNotifier     // may be nil in tests that don't need it
+	sync            SyncService       // may be nil in tests that don't need it
 	notifSvc        notification.Service
 	pinger          *healthcheck.Pinger // may be nil when not wired (tests)
 	metrics         *metrics.Metrics    // may be nil when metrics are disabled
@@ -116,6 +128,9 @@ type Config struct {
 	// reconnects, so jobs waiting for a busy destination start promptly.
 	// Optional — if nil, only the queue's own fallback ticker drains it.
 	Queue QueueNotifier
+	// Sync is the file-sync service. Optional — if nil, agents are never sent
+	// a sync configuration and their sync status reports are dropped.
+	Sync SyncService
 	// NotifService is used to send notifications when jobs complete or agents
 	// go offline. Optional — if nil, notifications are silently skipped.
 	NotifService notification.Service
@@ -149,6 +164,7 @@ func New(
 		hub:               hub,
 		pendingDispatch:   cfg.PendingDispatch,
 		queue:             cfg.Queue,
+		sync:              cfg.Sync,
 		notifSvc:          cfg.NotifService,
 		pinger:            cfg.Pinger,
 		metrics:           cfg.Metrics,
@@ -363,6 +379,7 @@ func (s *Server) Register(ctx context.Context, req *proto.RegisterRequest) (*pro
 			existing.OS = req.Os
 			existing.Arch = req.Arch
 			existing.DockerAvailable = req.Capabilities != nil && req.Capabilities.Docker
+			deviceChanged, syncChanged := applySyncCapability(existing, req.Capabilities, logger)
 
 			if err := s.agentRepo.Update(ctx, existing); err != nil {
 				logger.Error("register: failed to update agent record", zap.Error(err))
@@ -370,6 +387,9 @@ func (s *Server) Register(ctx context.Context, req *proto.RegisterRequest) (*pro
 			}
 
 			s.cacheCapabilities(existing.ID.String(), req.Capabilities)
+			if s.sync != nil && syncChanged {
+				s.sync.AgentSyncChanged(ctx, existing.ID, deviceChanged)
+			}
 
 			logger.Info("agent re-registered",
 				zap.String("agent_id", existing.ID.String()),
@@ -403,6 +423,8 @@ func (s *Server) Register(ctx context.Context, req *proto.RegisterRequest) (*pro
 		Status:          "offline", // transitions to "online" when StreamJobs opens
 		DockerAvailable: req.Capabilities != nil && req.Capabilities.Docker,
 	}
+	// A new agent is in no sync group yet: nothing to tell its peers.
+	applySyncCapability(agent, req.Capabilities, logger)
 
 	if err := s.agentRepo.Create(ctx, agent); err != nil {
 		logger.Error("register: failed to create agent record", zap.Error(err))
@@ -536,6 +558,12 @@ func (s *Server) StreamJobs(req *proto.StreamJobsRequest, stream proto.AgentServ
 	// Jobs of this agent queued behind a busy destination were passed over
 	// while it was away.
 	s.notifyQueue()
+
+	// Send the agent its file-sync configuration: it may have changed while
+	// the agent was away, and an agent never applies one it was not sent.
+	if s.sync != nil {
+		go s.sync.AgentConnected(context.Background(), agentID)
+	}
 
 	// Block until the client disconnects or the server shuts down.
 	<-ctx.Done()
@@ -1363,6 +1391,64 @@ func (s *Server) ReportSnapshotReconcile(ctx context.Context, req *proto.Snapsho
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// ReportSyncStatus stores the state of the sync folders an agent reports.
+func (s *Server) ReportSyncStatus(ctx context.Context, req *proto.SyncStatusReport) (*proto.SyncStatusResponse, error) {
+	agentID, err := s.authenticateAgent(ctx, req.AgentId)
+	if err != nil {
+		return nil, err
+	}
+	if s.sync == nil {
+		return &proto.SyncStatusResponse{}, nil
+	}
+	if err := s.sync.HandleReport(ctx, agentID, req); err != nil {
+		s.logger.Error("failed to store sync status", zap.String("agent_id", req.AgentId), zap.Error(err))
+		return nil, status.Error(codes.Internal, "failed to store sync status")
+	}
+	return &proto.SyncStatusResponse{}, nil
+}
+
+// applySyncCapability copies the file-sync capability an agent advertises to
+// its record. An agent without it (it predates file sync, or runs with it
+// turned off) gets empty sync fields, so it is never sent a sync
+// configuration. The values come from the agent and are validated: a device
+// ID or address that is not well formed is treated as absent.
+//
+// deviceChanged reports that the Syncthing identity is not the one on record;
+// changed that the identity or the hub addresses are not.
+func applySyncCapability(agent *db.Agent, caps *proto.AgentCapabilities, logger *zap.Logger) (deviceChanged, changed bool) {
+	var deviceID, version string
+	var addrs []string
+	if sc := caps.GetSync(); sc != nil {
+		if err := syncapi.ValidateDeviceID(sc.DeviceId); err != nil {
+			logger.Warn("register: ignoring a malformed Syncthing device ID")
+		} else {
+			deviceID = sc.DeviceId
+			version = truncate(sc.SyncthingVersion, 32)
+			for _, a := range sc.HubAddresses {
+				if err := syncapi.ValidateHubAddress(a); err != nil {
+					logger.Warn("register: ignoring a malformed sync hub address")
+					continue
+				}
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	hubAddresses := strings.Join(addrs, ",")
+
+	deviceChanged = agent.SyncDeviceID != deviceID
+	changed = deviceChanged || agent.SyncHubAddresses != hubAddresses
+	agent.SyncDeviceID, agent.SyncVersion, agent.SyncHubAddresses = deviceID, version, hubAddresses
+	return deviceChanged, changed
+}
+
+// truncate cuts s to at most n bytes.
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
 
 // parseAgentID parses a string UUID sent by the agent over gRPC into the
 // uuid.UUID type used by the repository layer.

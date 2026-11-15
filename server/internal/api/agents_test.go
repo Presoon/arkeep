@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/arkeep-io/arkeep/server/internal/db"
 )
 
 func TestAgentHandler_List(t *testing.T) {
@@ -66,8 +69,10 @@ func TestAgentHandler_List(t *testing.T) {
 		assertStatus(t, resp, http.StatusOK)
 
 		var data struct {
-			Items []struct{ Name string `json:"name"` } `json:"items"`
-			Total int64                                 `json:"total"`
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+			Total int64 `json:"total"`
 		}
 		decodeData(t, resp, &data)
 		if data.Total != 2 {
@@ -157,7 +162,9 @@ func TestAgentHandler_Update(t *testing.T) {
 		})
 		assertStatus(t, resp, http.StatusOK)
 
-		var data struct{ Name string `json:"name"` }
+		var data struct {
+			Name string `json:"name"`
+		}
 		decodeData(t, resp, &data)
 		if data.Name != "updated-name" {
 			t.Errorf("name = %q, want updated-name", data.Name)
@@ -307,4 +314,61 @@ func TestAgentHandler_ListVolumes(t *testing.T) {
 		resp := e.get(t, "/api/v1/agents/"+agent.ID.String()+"/volumes", e.adminToken(t))
 		assertStatus(t, resp, http.StatusConflict)
 	})
+}
+
+// TestAgentHandler_FileSync covers the file sync fields of an agent and the
+// sync groups that keep it in use.
+func TestAgentHandler_FileSync(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.adminToken(t)
+	hub := createSyncAgent(t, e.deps, "hub", true)
+	spoke := createSyncAgent(t, e.deps, "spoke", false)
+	g := createSyncGroupAPI(t, e, admin, "docs", hub.ID)
+	got := addSpokeAPI(t, e, admin, g.ID, map[string]any{"agent_id": spoke.ID, "path": "/s"})
+
+	resp := e.get(t, "/api/v1/agents/"+hub.ID.String(), admin)
+	assertStatus(t, resp, http.StatusOK)
+	var a struct {
+		SyncEnabled bool   `json:"sync_enabled"`
+		SyncHub     bool   `json:"sync_hub"`
+		SyncVersion string `json:"sync_version"`
+	}
+	decodeData(t, resp, &a)
+	if !a.SyncEnabled || !a.SyncHub || a.SyncVersion != "v2.0.0" {
+		t.Errorf("hub agent = %+v, want sync enabled, hub, version", a)
+	}
+	plain := createDBAgent(t, e.deps, "plain")
+	resp = e.get(t, "/api/v1/agents/"+plain.ID.String(), admin)
+	a.SyncEnabled, a.SyncHub = true, true
+	decodeData(t, resp, &a)
+	if a.SyncEnabled || a.SyncHub {
+		t.Errorf("plain agent = %+v, want sync disabled", a)
+	}
+
+	resp = e.get(t, "/api/v1/agents/"+spoke.ID.String()+"/usage", admin)
+	assertStatus(t, resp, http.StatusOK)
+	var usage struct {
+		SyncGroups []struct{ ID, Name string } `json:"sync_groups"`
+	}
+	decodeData(t, resp, &usage)
+	if len(usage.SyncGroups) != 1 || usage.SyncGroups[0].ID != g.ID || usage.SyncGroups[0].Name != "docs" {
+		t.Errorf("usage sync groups = %+v, want docs", usage.SyncGroups)
+	}
+
+	for _, agent := range []*db.Agent{hub, spoke} {
+		resp := e.del(t, "/api/v1/agents/"+agent.ID.String(), admin)
+		if resp.StatusCode != http.StatusConflict {
+			assertStatus(t, resp, http.StatusConflict)
+			continue
+		}
+		if body := readBody(t, resp); !strings.Contains(body, "sync groups") {
+			t.Errorf("body = %s, want it to mention the sync groups", body)
+		}
+	}
+
+	// Out of every group, the agents can go.
+	assertStatus(t, e.del(t, "/api/v1/sync-groups/"+g.ID+"/members/"+got.Members[1].ID, admin), http.StatusNoContent)
+	assertStatus(t, e.del(t, "/api/v1/agents/"+spoke.ID.String(), admin), http.StatusNoContent)
+	assertStatus(t, e.del(t, "/api/v1/sync-groups/"+g.ID, admin), http.StatusNoContent)
+	assertStatus(t, e.del(t, "/api/v1/agents/"+hub.ID.String(), admin), http.StatusNoContent)
 }

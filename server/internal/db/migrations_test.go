@@ -354,6 +354,10 @@ func TestInterruptedStatusIsAccepted(t *testing.T) {
 	}
 }
 
+// agentSyncColumns are the Agent fields added by 000043: a test that creates an
+// agent while the schema is at an older version omits them.
+var agentSyncColumns = []string{"SyncDeviceID", "SyncVersion", "SyncHubAddresses"}
+
 func newSQLiteMigrator(t *testing.T, sqlDB *sql.DB) *migrate.Migrate {
 	t.Helper()
 	src, err := iofs.New(overlayFS{migrationsFS, "sqlite"}, "migrations")
@@ -455,7 +459,8 @@ func TestSQLiteMigration_DestinationLocks(t *testing.T) {
 	}
 
 	agent := &Agent{Name: "agent", Status: "online"}
-	if err := gdb.Create(agent).Error; err != nil {
+	// The sync columns are added by 000043, after the version under test.
+	if err := gdb.Omit(agentSyncColumns...).Create(agent).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
 	holders := map[string]struct{ jobType, status, wantMode string }{
@@ -676,7 +681,8 @@ func TestSQLiteMigration_DestinationRepoInitialized(t *testing.T) {
 	}
 
 	agent := &Agent{Name: "agent", Status: "online"}
-	if err := gdb.Create(agent).Error; err != nil {
+	// The sync columns are added by 000043, after the version under test.
+	if err := gdb.Omit(agentSyncColumns...).Create(agent).Error; err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
 	job := &Job{AgentID: agent.ID, Type: "backup", Status: "succeeded"}
@@ -729,5 +735,106 @@ func TestSQLiteMigration_DestinationRepoInitialized(t *testing.T) {
 	}
 	if err := m.Up(); err != nil {
 		t.Fatalf("Up again: %v", err)
+	}
+}
+
+// TestSQLiteMigration_FileSync steps 000043 down and back up with an agent
+// present, then checks the constraints the API relies on: one hub per group,
+// one membership per agent and group, and members deleted with their group.
+func TestSQLiteMigration_FileSync(t *testing.T) {
+	if err := InitEncryption(bytes.Repeat([]byte("k"), 32)); err != nil {
+		t.Fatalf("InitEncryption: %v", err)
+	}
+	gdb, err := New(Config{
+		Driver:   "sqlite",
+		DSN:      "file:" + t.TempDir() + "/sync.db",
+		Logger:   zap.NewNop(),
+		LogLevel: gormlogger.Silent,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	hub := &Agent{Name: "hub", Status: "online", SyncDeviceID: "HUB", SyncHubAddresses: "tcp://hub:22000"}
+	if err := gdb.Create(hub).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		t.Fatalf("sql.DB: %v", err)
+	}
+	m := newSQLiteMigrator(t, sqlDB)
+	if err := m.Migrate(42); err != nil {
+		t.Fatalf("down 000043: %v", err)
+	}
+	if gdb.Migrator().HasTable("sync_groups") || gdb.Migrator().HasTable("sync_group_members") ||
+		gdb.Migrator().HasColumn(&Agent{}, "sync_device_id") {
+		t.Error("down migration kept the sync tables or agents.sync_device_id")
+	}
+	if err := m.Up(); err != nil {
+		t.Fatalf("Up: %v", err)
+	}
+	var stored Agent
+	if err := gdb.First(&stored, "id = ?", hub.ID).Error; err != nil {
+		t.Fatalf("load agent after down/up: %v", err)
+	}
+	if stored.SyncDeviceID != "" || stored.SyncHubAddresses != "" {
+		t.Errorf("agent sync columns after down/up = %q %q, want the empty default", stored.SyncDeviceID, stored.SyncHubAddresses)
+	}
+
+	spoke := &Agent{Name: "spoke", Status: "online"}
+	other := &Agent{Name: "other", Status: "online"}
+	group := &SyncGroup{Name: "docs", FolderID: "arkeep-0123456789abcdef", Password: EncryptedString("secret")}
+	for _, row := range []any{spoke, other, group} {
+		if err := gdb.Create(row).Error; err != nil {
+			t.Fatalf("create %T: %v", row, err)
+		}
+	}
+	for _, mem := range []*SyncGroupMember{
+		{GroupID: group.ID, AgentID: hub.ID, Role: "hub"},
+		{GroupID: group.ID, AgentID: spoke.ID, Role: "spoke", Path: "/data", Mode: "receiveonly"},
+	} {
+		if err := gdb.Create(mem).Error; err != nil {
+			t.Fatalf("create member: %v", err)
+		}
+	}
+	var stg SyncGroup
+	if err := gdb.First(&stg, "id = ?", group.ID).Error; err != nil || stg.IgnorePatterns != "[]" || string(stg.Password) != "secret" {
+		t.Errorf("group = %+v (%v), want ignore_patterns '[]' and the password decrypted", stg, err)
+	}
+
+	rejected := map[string]*SyncGroupMember{
+		"second hub":       {GroupID: group.ID, AgentID: other.ID, Role: "hub"},
+		"duplicate member": {GroupID: group.ID, AgentID: spoke.ID, Role: "spoke", Path: "/other"},
+		"unknown role":     {GroupID: group.ID, AgentID: other.ID, Role: "relay"},
+		"unknown mode":     {GroupID: group.ID, AgentID: other.ID, Role: "spoke", Mode: "mirror"},
+		"unknown agent":    {GroupID: group.ID, AgentID: uuid.New(), Role: "spoke"},
+	}
+	for name, mem := range rejected {
+		if err := gdb.Create(mem).Error; err == nil {
+			t.Errorf("%s: insert accepted, want a constraint violation", name)
+		}
+	}
+	// A hub of another group is fine.
+	group2 := &SyncGroup{Name: "two", FolderID: "arkeep-fedcba9876543210", Password: EncryptedString("x")}
+	if err := gdb.Create(group2).Error; err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if err := gdb.Create(&SyncGroupMember{GroupID: group2.ID, AgentID: hub.ID, Role: "hub"}).Error; err != nil {
+		t.Errorf("hub of a second group rejected: %v", err)
+	}
+	if err := gdb.Create(&SyncGroup{Name: "dup", FolderID: group.FolderID, Password: EncryptedString("x")}).Error; err == nil {
+		t.Error("duplicate folder_id accepted")
+	}
+
+	if err := gdb.Exec(`DELETE FROM sync_groups WHERE id = ?`, group.ID).Error; err != nil {
+		t.Fatalf("delete group: %v", err)
+	}
+	var members int64
+	if err := gdb.Model(&SyncGroupMember{}).Where("group_id = ?", group.ID).Count(&members).Error; err != nil {
+		t.Fatalf("count members: %v", err)
+	}
+	if members != 0 {
+		t.Errorf("members after deleting the group = %d, want 0 (ON DELETE CASCADE)", members)
 	}
 }

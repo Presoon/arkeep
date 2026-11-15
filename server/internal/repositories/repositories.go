@@ -480,6 +480,65 @@ type AuditFilter struct {
 }
 
 // -----------------------------------------------------------------------------
+// SyncRepository
+// -----------------------------------------------------------------------------
+
+// SyncMember is a sync group member together with the fields of its agent
+// that file sync needs.
+type SyncMember struct {
+	db.SyncGroupMember
+	AgentName string
+	// AgentStatus is the agent's connection status ("online", "offline").
+	AgentStatus string
+	// AgentDeviceID is the agent's Syncthing device ID; empty when the agent
+	// last registered without file sync.
+	AgentDeviceID string
+	// AgentHubAddresses are the agent's comma-separated hub addresses.
+	AgentHubAddresses string
+}
+
+// SyncRepository manages sync groups and their members.
+type SyncRepository interface {
+	// CreateGroup inserts the group and its hub member in one transaction.
+	CreateGroup(ctx context.Context, group *db.SyncGroup, hub *db.SyncGroupMember) error
+	GetGroup(ctx context.Context, id uuid.UUID) (*db.SyncGroup, error)
+	// UpdateGroup saves the group's settings (name, paused, ignore patterns,
+	// versioning). The folder ID and password never change.
+	UpdateGroup(ctx context.Context, group *db.SyncGroup) error
+	// DeleteGroup deletes the group and its members.
+	DeleteGroup(ctx context.Context, id uuid.UUID) error
+	// ListGroups returns the groups ordered by name.
+	ListGroups(ctx context.Context, opts ListOptions) ([]db.SyncGroup, int64, error)
+
+	// CreateMember adds a member. Returns ErrConflict when the agent is
+	// already a member of the group.
+	CreateMember(ctx context.Context, member *db.SyncGroupMember) error
+	GetMember(ctx context.Context, id uuid.UUID) (*db.SyncGroupMember, error)
+	// UpdateMember saves the settings of a member (path, mode, bootstrapped,
+	// allow_existing) and never its status columns, so it cannot undo a status
+	// report that arrived in between.
+	UpdateMember(ctx context.Context, member *db.SyncGroupMember) error
+	// MarkBootstrapped records that a spoke completed its initial sync at
+	// path, and nothing else. It reports false when the member is no longer
+	// at that path (it was moved or removed in the meantime) or is already
+	// bootstrapped.
+	MarkBootstrapped(ctx context.Context, id uuid.UUID, path string) (bool, error)
+	DeleteMember(ctx context.Context, id uuid.UUID) error
+	// ListMembers returns the members of the given groups with their agents:
+	// the hub of each group first, then its spokes by agent name.
+	ListMembers(ctx context.Context, groupIDs ...uuid.UUID) ([]SyncMember, error)
+	// ListMembersByAgent returns every membership of an agent.
+	ListMembersByAgent(ctx context.Context, agentID uuid.UUID) ([]db.SyncGroupMember, error)
+	// SaveMemberStatus writes the status columns of a member (state, error,
+	// need_*, global_bytes, conflicts, conflict_paths, hub_connected,
+	// status_at, last_synced_at, hub_unreachable_*) and never its settings.
+	SaveMemberStatus(ctx context.Context, member *db.SyncGroupMember) error
+	// ListHubUnreachable returns the spokes of online agents that have been
+	// unable to reach their hub since before cutoff and were not notified yet.
+	ListHubUnreachable(ctx context.Context, cutoff time.Time) ([]SyncMember, error)
+}
+
+// -----------------------------------------------------------------------------
 // SettingsRepository
 // -----------------------------------------------------------------------------
 

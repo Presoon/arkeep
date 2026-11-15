@@ -45,6 +45,9 @@ const (
 	KeyEventJobFailure   = "notification.events.job_failure"
 	KeyEventAgentOffline = "notification.events.agent_offline"
 	KeyEventAgentOnline  = "notification.events.agent_online"
+	// KeyEventSyncIssue covers the file-sync events (sync_error,
+	// sync_conflict, sync_hub_unreachable). Default true.
+	KeyEventSyncIssue = "notification.events.sync_issue"
 )
 
 // DefaultFromName is used as the email sender display name when smtp.from_name
@@ -184,18 +187,21 @@ type NotificationEventsConfig struct {
 	JobFailure   bool
 	AgentOffline bool
 	AgentOnline  bool
+	SyncIssue    bool
 }
 
-// loadNotificationEventsConfig reads the four event toggle keys from the
-// settings repository and returns the config with the following defaults:
+// loadNotificationEventsConfig reads the event toggle keys from the settings
+// repository and returns the config with the following defaults:
 //
-//	job_success=true, job_failure=true, agent_offline=true, agent_online=false
+//	job_success=true, job_failure=true, agent_offline=true, agent_online=false,
+//	sync_issue=true
 func loadNotificationEventsConfig(ctx context.Context, repo repositories.SettingsRepository) NotificationEventsConfig {
 	cfg := NotificationEventsConfig{
 		JobSuccess:   true,
 		JobFailure:   true,
 		AgentOffline: true,
 		AgentOnline:  false,
+		SyncIssue:    true,
 	}
 	settings, err := repo.GetMany(ctx, "notification.events.")
 	if err != nil || len(settings) == 0 {
@@ -213,6 +219,9 @@ func loadNotificationEventsConfig(ctx context.Context, repo repositories.Setting
 	}
 	if v, ok := idx[KeyEventAgentOnline]; ok {
 		cfg.AgentOnline = v == "true"
+	}
+	if v, ok := idx[KeyEventSyncIssue]; ok {
+		cfg.SyncIssue = v == "true"
 	}
 	return cfg
 }

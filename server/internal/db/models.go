@@ -191,6 +191,17 @@ type Agent struct {
 	// for GORM so that Save on a stale copy can never undo a binding: it is
 	// written only by AgentRepository.BindCertFingerprint/ResetCertFingerprint.
 	CertFingerprint *string `gorm:"->"`
+	// SyncDeviceID is the Syncthing device ID of an agent running with file
+	// sync enabled, advertised in the Register RPC via AgentCapabilities.sync.
+	// Empty when the agent runs without it: such an agent cannot join a sync
+	// group and is never sent a sync configuration.
+	SyncDeviceID string `gorm:"not null;default:''"`
+	// SyncVersion is the version of the agent's embedded Syncthing.
+	SyncVersion string `gorm:"not null;default:''"`
+	// SyncHubAddresses are the addresses spokes dial the agent at, comma
+	// separated ("tcp://host:22000"). Empty unless the agent was started as a
+	// hub: only such an agent can be the hub of a sync group.
+	SyncHubAddresses string `gorm:"not null;default:''"`
 }
 
 // -----------------------------------------------------------------------------
@@ -565,6 +576,69 @@ func (a *AuditLog) BeforeCreate(tx *gorm.DB) error {
 
 // TableName maps to the migration-created table name.
 func (AuditLog) TableName() string { return "audit_log" }
+
+// -----------------------------------------------------------------------------
+// File sync
+// -----------------------------------------------------------------------------
+
+// SyncGroup is a directory kept in sync between agents by Syncthing, in a
+// hub-and-spoke layout (ADR 0018): the spokes hold the files and only ever
+// dial the hub, which stores an encrypted copy and relays it.
+type SyncGroup struct {
+	Base
+	Name string `gorm:"not null"`
+	// FolderID is the Syncthing folder ID shared by every member. Generated
+	// once and never changed: Syncthing identifies the folder by it.
+	FolderID string `gorm:"not null;uniqueIndex"`
+	// Password encrypts the folder towards the hub. Encrypted at rest, sent
+	// to spokes only and never returned by the API.
+	Password EncryptedString `gorm:"type:text;not null"`
+	Paused   bool            `gorm:"not null;default:false"`
+	// IgnorePatterns is a JSON array of Syncthing ignore patterns applied on
+	// every spoke.
+	IgnorePatterns string `gorm:"type:text;not null;default:'[]'"`
+	// VersioningDays keeps replaced and deleted files on the spokes for this
+	// many days. Zero disables versioning.
+	VersioningDays int `gorm:"not null;default:0"`
+}
+
+// SyncGroupMember is one agent's part in a sync group: its settings, and the
+// last status the agent reported for the folder.
+type SyncGroupMember struct {
+	Base
+	GroupID uuid.UUID `gorm:"type:text;not null;index"`
+	AgentID uuid.UUID `gorm:"type:text;not null;index"`
+	Role    string    `gorm:"not null"` // filesync.RoleHub or filesync.RoleSpoke
+	// Path is the absolute directory of a spoke. Empty for the hub.
+	Path string `gorm:"not null;default:''"`
+	Mode string `gorm:"not null;default:'sendreceive'"` // filesync.Mode*
+	// Bootstrapped is set once the agent reports that the spoke completed its
+	// initial sync. Until then the spoke runs receive-only.
+	Bootstrapped bool `gorm:"not null;default:false"`
+	// AllowExisting records the admin's confirmation that the files already
+	// in Path may be merged into the group.
+	AllowExisting bool `gorm:"not null;default:false"`
+
+	// Status reported by the agent (ReportSyncStatus). State is empty until
+	// the first report.
+	State       string `gorm:"not null;default:''"` // filesync.State*
+	Error       string `gorm:"type:text;not null;default:''"`
+	NeedItems   int64  `gorm:"not null;default:0"`
+	NeedBytes   int64  `gorm:"not null;default:0"`
+	GlobalBytes int64  `gorm:"not null;default:0"`
+	Conflicts   int    `gorm:"not null;default:0"`
+	// ConflictPaths is a JSON array of the first conflict files, relative to Path.
+	ConflictPaths string `gorm:"type:text;not null;default:'[]'"`
+	HubConnected  bool   `gorm:"not null;default:false"`
+	StatusAt      *time.Time
+	// LastSyncedAt is the last time the member was reported fully in sync.
+	LastSyncedAt *time.Time
+	// HubUnreachableSince is set while a connected spoke cannot reach the hub,
+	// and HubUnreachableNotified once that was notified, so one outage sends
+	// one notification.
+	HubUnreachableSince    *time.Time
+	HubUnreachableNotified bool `gorm:"not null;default:false"`
+}
 
 // -----------------------------------------------------------------------------
 // Settings

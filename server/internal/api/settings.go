@@ -728,6 +728,9 @@ type notificationSettingsResponse struct {
 	JobFailure   bool `json:"job_failure"`
 	AgentOffline bool `json:"agent_offline"`
 	AgentOnline  bool `json:"agent_online"`
+	// SyncIssue covers the file-sync events: errors, conflicts and an
+	// unreachable hub.
+	SyncIssue bool `json:"sync_issue"`
 	// EmailEnabled turns event notifications by email on or off. The webhook
 	// has its own switch in the webhook settings.
 	EmailEnabled bool `json:"email_enabled"`
@@ -749,6 +752,7 @@ func (h *SettingsHandler) GetNotificationSettings(w http.ResponseWriter, r *http
 		JobFailure:   boolSetting(idx, notification.KeyEventJobFailure, true),
 		AgentOffline: boolSetting(idx, notification.KeyEventAgentOffline, true),
 		AgentOnline:  boolSetting(idx, notification.KeyEventAgentOnline, false),
+		SyncIssue:    boolSetting(idx, notification.KeyEventSyncIssue, true),
 		EmailEnabled: boolSetting(idx, notification.KeyEmailEnabled, true),
 	}
 	Ok(w, resp)
@@ -759,8 +763,9 @@ type upsertNotificationSettingsRequest struct {
 	JobFailure   bool `json:"job_failure"`
 	AgentOffline bool `json:"agent_offline"`
 	AgentOnline  bool `json:"agent_online"`
-	// EmailEnabled is optional: when omitted the stored value is kept, so
-	// clients that predate it do not turn email notifications off.
+	// SyncIssue and EmailEnabled are optional: when omitted the stored value
+	// is kept, so clients that predate them do not turn the notifications off.
+	SyncIssue    *bool `json:"sync_issue"`
 	EmailEnabled *bool `json:"email_enabled"`
 }
 
@@ -781,6 +786,12 @@ func (h *SettingsHandler) UpsertNotificationSettings(w http.ResponseWriter, r *h
 		{notification.KeyEventAgentOffline, strconv.FormatBool(req.AgentOffline)},
 		{notification.KeyEventAgentOnline, strconv.FormatBool(req.AgentOnline)},
 	}
+	if req.SyncIssue != nil {
+		pairs = append(pairs, struct {
+			key   string
+			value string
+		}{notification.KeyEventSyncIssue, strconv.FormatBool(*req.SyncIssue)})
+	}
 	if req.EmailEnabled != nil {
 		pairs = append(pairs, struct {
 			key   string
@@ -798,17 +809,16 @@ func (h *SettingsHandler) UpsertNotificationSettings(w http.ResponseWriter, r *h
 		}
 	}
 
-	// Answer with the stored email switch, which the request may have left out.
-	emailEnabled := true
-	stored, err := h.settingsRepo.Get(ctx, notification.KeyEmailEnabled)
-	switch {
-	case err == nil:
-		emailEnabled = string(stored.Value) == "true"
-	case !errors.Is(err, repositories.ErrNotFound):
-		h.logger.Error("failed to load email notification setting", zap.Error(err))
+	// Answer with the stored optional switches, which the request may have
+	// left out.
+	stored, err := h.settingsRepo.GetMany(ctx, "notification.")
+	if err != nil {
+		h.logger.Error("failed to load notification settings", zap.Error(err))
 		ErrInternal(w)
 		return
 	}
+	idx := settingsToMap(stored)
+	emailEnabled := boolSetting(idx, notification.KeyEmailEnabled, true)
 
 	logAudit(r, h.auditRepo, h.logger, "settings.notifications.update", "settings", "",
 		map[string]any{"email_enabled": emailEnabled})
@@ -817,6 +827,7 @@ func (h *SettingsHandler) UpsertNotificationSettings(w http.ResponseWriter, r *h
 		JobFailure:   req.JobFailure,
 		AgentOffline: req.AgentOffline,
 		AgentOnline:  req.AgentOnline,
+		SyncIssue:    boolSetting(idx, notification.KeyEventSyncIssue, true),
 		EmailEnabled: emailEnabled,
 	})
 }

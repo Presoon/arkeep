@@ -21,17 +21,19 @@ type AgentHandler struct {
 	repo      repositories.AgentRepository
 	policies  repositories.PolicyRepository
 	dests     repositories.DestinationRepository
+	syncs     repositories.SyncRepository
 	manager   *agentmanager.Manager
 	auditRepo repositories.AuditRepository
 	logger    *zap.Logger
 }
 
 // NewAgentHandler creates a new AgentHandler.
-func NewAgentHandler(repo repositories.AgentRepository, policies repositories.PolicyRepository, dests repositories.DestinationRepository, manager *agentmanager.Manager, auditRepo repositories.AuditRepository, logger *zap.Logger) *AgentHandler {
+func NewAgentHandler(repo repositories.AgentRepository, policies repositories.PolicyRepository, dests repositories.DestinationRepository, syncs repositories.SyncRepository, manager *agentmanager.Manager, auditRepo repositories.AuditRepository, logger *zap.Logger) *AgentHandler {
 	return &AgentHandler{
 		repo:      repo,
 		policies:  policies,
 		dests:     dests,
+		syncs:     syncs,
 		manager:   manager,
 		auditRepo: auditRepo,
 		logger:    logger.Named("agent_handler"),
@@ -50,6 +52,9 @@ type agentResponse struct {
 	Status          string  `json:"status"`
 	DockerAvailable bool    `json:"docker_available"`
 	IdentityBound   bool    `json:"identity_bound"` // bound to its mTLS client certificate (never without auto-PKI)
+	SyncEnabled     bool    `json:"sync_enabled"`   // registered with file sync enabled: can join a sync group
+	SyncHub         bool    `json:"sync_hub"`       // advertises a hub address: can be the hub of a sync group
+	SyncVersion     string  `json:"sync_version"`
 	LastSeenAt      *string `json:"last_seen_at"`
 	CreatedAt       string  `json:"created_at"`
 }
@@ -67,6 +72,9 @@ func agentToResponse(a *db.Agent) agentResponse {
 		Status:          a.Status,
 		DockerAvailable: a.DockerAvailable,
 		IdentityBound:   a.CertFingerprint != nil,
+		SyncEnabled:     a.SyncDeviceID != "",
+		SyncHub:         a.SyncHubAddresses != "",
+		SyncVersion:     a.SyncVersion,
 		CreatedAt:       a.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if a.LastSeenAt != nil {
@@ -189,19 +197,21 @@ type agentUsageRef struct {
 }
 
 // agentUsageResponse lists what depends on an agent: the policies that back
-// up on it and the destinations whose retention and checks run on it.
+// up on it, the destinations whose retention and checks run on it, and the
+// sync groups it is a member of.
 type agentUsageResponse struct {
 	Policies     []agentUsageRef `json:"policies"`
 	Destinations []agentUsageRef `json:"destinations"`
+	SyncGroups   []agentUsageRef `json:"sync_groups"`
 }
 
 func (u agentUsageResponse) inUse() bool {
-	return len(u.Policies) > 0 || len(u.Destinations) > 0
+	return len(u.Policies) > 0 || len(u.Destinations) > 0 || len(u.SyncGroups) > 0
 }
 
 // usage loads what depends on agent id.
 func (h *AgentHandler) usage(ctx context.Context, id uuid.UUID) (agentUsageResponse, error) {
-	out := agentUsageResponse{Policies: []agentUsageRef{}, Destinations: []agentUsageRef{}}
+	out := agentUsageResponse{Policies: []agentUsageRef{}, Destinations: []agentUsageRef{}, SyncGroups: []agentUsageRef{}}
 	policies, err := h.policies.ListByAgent(ctx, id)
 	if err != nil {
 		return out, err
@@ -215,6 +225,17 @@ func (h *AgentHandler) usage(ctx context.Context, id uuid.UUID) (agentUsageRespo
 	}
 	for _, d := range dests {
 		out.Destinations = append(out.Destinations, agentUsageRef{ID: d.ID.String(), Name: d.Name})
+	}
+	memberships, err := h.syncs.ListMembersByAgent(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	for _, m := range memberships {
+		g, err := h.syncs.GetGroup(ctx, m.GroupID)
+		if err != nil {
+			return out, err
+		}
+		out.SyncGroups = append(out.SyncGroups, agentUsageRef{ID: g.ID.String(), Name: g.Name})
 	}
 	return out, nil
 }
@@ -246,9 +267,10 @@ func (h *AgentHandler) Usage(w http.ResponseWriter, r *http.Request) {
 
 // Delete handles DELETE /api/v1/agents/{id}.
 // Soft-deletes the agent — the record is retained in the database. Refused
-// with 409 while policies back up on the agent or destinations use it as
-// their maintenance agent: they would stop running, with no error to show for
-// it, since nothing reports on a deleted agent.
+// with 409 while policies back up on the agent, destinations use it as their
+// maintenance agent or it is a member of a sync group: they would stop
+// running, with no error to show for it, since nothing reports on a deleted
+// agent.
 func (h *AgentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUUID(w, r, "id")
 	if !ok {
@@ -262,7 +284,7 @@ func (h *AgentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if usage.inUse() {
-		ErrConflict(w, "the agent is still in use: reassign or delete its policies and choose another maintenance agent for its destinations first")
+		ErrConflict(w, "the agent is still in use: reassign or delete its policies, choose another maintenance agent for its destinations and remove it from its sync groups first")
 		return
 	}
 

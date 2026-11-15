@@ -53,6 +53,7 @@ type RouterConfig struct {
 	RefreshTokens repositories.RefreshTokenRepository
 	Challenges    repositories.TwoFactorChallengeRepository
 	RecoveryCodes repositories.RecoveryCodeRepository
+	SyncGroups    repositories.SyncRepository
 
 	// PasswordChanges holds the login step of an account that must set a new
 	// password before a session is issued.
@@ -74,6 +75,11 @@ type RouterConfig struct {
 	// Queue is the destination queue (issue #285), notified when a cancel
 	// frees a destination. Optional.
 	Queue QueueNotifier
+
+	// Sync delivers sync configuration and actions to agents. Satisfied by
+	// *filesync.Service. Optional — if nil, sync group changes are stored but
+	// not pushed, and rescan/revert respond 503.
+	Sync SyncService
 
 	// Mailer sends transactional emails (e.g. password reset links) and reports
 	// whether SMTP is configured. Satisfied by *notification.NotificationService.
@@ -143,7 +149,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	if cfg.AutoCerts != nil {
 		enrollHandler = NewEnrollHandler(cfg.AutoCerts, cfg.AgentSecret, cfg.Logger)
 	}
-	agentHandler := NewAgentHandler(cfg.Agents, cfg.Policies, cfg.Destinations, cfg.AgentManager, cfg.Audit, cfg.Logger)
+	agentHandler := NewAgentHandler(cfg.Agents, cfg.Policies, cfg.Destinations, cfg.SyncGroups, cfg.AgentManager, cfg.Audit, cfg.Logger)
 	destinationHandler := NewDestinationHandler(cfg.Destinations, cfg.Policies, cfg.Agents, cfg.AgentManager, cfg.RetentionScheduler, cfg.CheckScheduler, cfg.SnapshotSync, cfg.Audit, cfg.Logger)
 	policyHandler := NewPolicyHandler(cfg.Policies, cfg.Agents, cfg.Jobs, cfg.Destinations, cfg.Scheduler, cfg.Pinger, cfg.Audit, cfg.Logger)
 	jobHandler := NewJobHandler(cfg.Jobs, cfg.AgentManager, cfg.Hub, cfg.Pinger, cfg.Queue, cfg.Logger)
@@ -155,6 +161,7 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 	dashboardHandler := NewDashboardHandler(cfg.Dashboard, cfg.Logger)
 	versionHandler := newVersionHandler(cfg.ServerVersion, cfg.UpdateCheck)
 	auditHandler := NewAuditHandler(cfg.Audit, cfg.Logger)
+	syncGroupHandler := NewSyncGroupHandler(cfg.SyncGroups, cfg.Agents, cfg.Sync, cfg.Audit, cfg.Logger)
 
 	healthHandler := newHealthHandler(cfg.DB, cfg.Scheduler)
 	r.Get("/health/live", healthHandler.Live)
@@ -281,6 +288,18 @@ func NewRouter(cfg RouterConfig) *chi.Mux {
 			r.With(RequireRole("admin")).Delete("/policies/{id}", policyHandler.Delete)
 			r.With(RequireRole("admin")).Post("/policies/{id}/trigger", policyHandler.Trigger)
 			r.Get("/policies/{id}/jobs", jobHandler.ListByPolicy)
+
+			// Sync groups (file sync, ADR 0018)
+			r.Get("/sync-groups", syncGroupHandler.List)
+			r.With(RequireRole("admin")).Post("/sync-groups", syncGroupHandler.Create)
+			r.Get("/sync-groups/{id}", syncGroupHandler.GetByID)
+			r.With(RequireRole("admin")).Patch("/sync-groups/{id}", syncGroupHandler.Update)
+			r.With(RequireRole("admin")).Delete("/sync-groups/{id}", syncGroupHandler.Delete)
+			r.With(RequireRole("admin")).Post("/sync-groups/{id}/members", syncGroupHandler.AddMember)
+			r.With(RequireRole("admin")).Patch("/sync-groups/{id}/members/{member_id}", syncGroupHandler.UpdateMember)
+			r.With(RequireRole("admin")).Delete("/sync-groups/{id}/members/{member_id}", syncGroupHandler.RemoveMember)
+			r.With(RequireRole("admin")).Post("/sync-groups/{id}/members/{member_id}/rescan", syncGroupHandler.Rescan)
+			r.With(RequireRole("admin")).Post("/sync-groups/{id}/members/{member_id}/revert", syncGroupHandler.Revert)
 
 			// Jobs
 			r.Get("/jobs", jobHandler.List)

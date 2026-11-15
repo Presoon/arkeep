@@ -27,6 +27,7 @@ import (
 	"github.com/arkeep-io/arkeep/server/internal/checkscheduler"
 	"github.com/arkeep-io/arkeep/server/internal/db"
 	"github.com/arkeep-io/arkeep/server/internal/destqueue"
+	"github.com/arkeep-io/arkeep/server/internal/filesync"
 	grpcserver "github.com/arkeep-io/arkeep/server/internal/grpc"
 	"github.com/arkeep-io/arkeep/server/internal/healthcheck"
 	"github.com/arkeep-io/arkeep/server/internal/housekeeping"
@@ -218,6 +219,7 @@ func run(ctx context.Context, cfg *config) error {
 	challengeRepo := repositories.NewTwoFactorChallengeRepository(gormDB)
 	passwordChangeRepo := repositories.NewPasswordChangeChallengeRepository(gormDB)
 	recoveryCodeRepo := repositories.NewRecoveryCodeRepository(gormDB)
+	syncRepo := repositories.NewSyncRepository(gormDB)
 
 	// The initial admin can only be created within api.SetupWindow of this
 	// start (see api/setup.go); tell the operator before the window closes.
@@ -435,6 +437,13 @@ func run(ctx context.Context, cfg *config) error {
 	agentWatchdogSvc := agentwatchdog.NewService(agentRepo, jobRepo, agentMgr, notifService, wsHub, logger)
 	background.Go(func() { agentWatchdogSvc.Start(ctx) })
 
+	// --- File sync ---
+	// Turns the sync groups into the desired state of each agent, sends it on
+	// the agent's job stream and stores the status agents report (ADR 0018).
+	// The background loop notifies spokes that cannot reach their hub.
+	fileSyncSvc := filesync.NewService(syncRepo, agentRepo, agentMgr, notifService, logger)
+	background.Go(func() { fileSyncSvc.Start(ctx) })
+
 	// --- gRPC server ---
 	grpcSrv := grpcserver.New(
 		grpcserver.Config{
@@ -444,6 +453,7 @@ func run(ctx context.Context, cfg *config) error {
 			AutoCerts:       autoCerts,
 			PendingDispatch: sched,
 			Queue:           destQueue,
+			Sync:            fileSyncSvc,
 			NotifService:    notifService,
 			Pinger:          hcPinger,
 			Metrics:         m,
@@ -489,6 +499,8 @@ func run(ctx context.Context, cfg *config) error {
 		Policies:           policyRepo,
 		Jobs:               jobRepo,
 		Snapshots:          snapshotRepo,
+		SyncGroups:         syncRepo,
+		Sync:               fileSyncSvc,
 		Notifications:      notificationRepo,
 		OIDCProviders:      oidcProviderRepo,
 		Settings:           settingsRepo,

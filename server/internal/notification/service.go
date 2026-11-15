@@ -279,6 +279,67 @@ func (s *NotificationService) NotifyAgentOnline(ctx context.Context, agentID uui
 	})
 }
 
+// File-sync notification types (SyncIssue.Kind).
+const (
+	// SyncIssueError: a member's folder entered the error state.
+	SyncIssueError = "sync_error"
+	// SyncIssueConflict: new conflict files appeared on a member.
+	SyncIssueConflict = "sync_conflict"
+	// SyncIssueHubUnreachable: a connected spoke has not reached its hub for
+	// a while.
+	SyncIssueHubUnreachable = "sync_hub_unreachable"
+)
+
+// SyncIssue describes a file-sync problem on one member of a sync group.
+type SyncIssue struct {
+	Kind      string // one of the SyncIssue* constants
+	GroupID   uuid.UUID
+	GroupName string
+	AgentID   uuid.UUID
+	AgentName string
+	// Detail is the folder error (SyncIssueError) or the conflicting files
+	// (SyncIssueConflict). Unused for SyncIssueHubUnreachable.
+	Detail string
+}
+
+// NotifySyncIssue creates a notification for a file-sync problem. The file
+// sync service calls it on transitions only (a folder entering the error
+// state, new conflicts, an outage past its threshold), never on every status
+// report.
+func (s *NotificationService) NotifySyncIssue(ctx context.Context, issue SyncIssue) error {
+	group, agent := sanitizeHeader(issue.GroupName), sanitizeHeader(issue.AgentName)
+	detail := sanitizeHeader(issue.Detail)
+	at := time.Now().UTC().Format(time.RFC3339)
+
+	var title, body string
+	switch issue.Kind {
+	case SyncIssueError:
+		title = fmt.Sprintf("File sync error: %s", group)
+		body = fmt.Sprintf("Sync group \"%s\" reported an error on agent \"%s\" at %s: %s", group, agent, at, detail)
+	case SyncIssueConflict:
+		title = fmt.Sprintf("File sync conflict: %s", group)
+		body = fmt.Sprintf("Sync group \"%s\" has conflicting changes on agent \"%s\" (%s). Both versions were kept: the older one was renamed to a .sync-conflict file.", group, agent, detail)
+	case SyncIssueHubUnreachable:
+		title = fmt.Sprintf("Sync hub unreachable: %s", group)
+		body = fmt.Sprintf("Agent \"%s\" cannot reach the hub of sync group \"%s\" (as of %s). It keeps its files and syncs again once the hub is reachable.", agent, group, at)
+	default:
+		return fmt.Errorf("notification: unknown sync issue %q", issue.Kind)
+	}
+
+	return s.notify(ctx, event{
+		notifType: issue.Kind,
+		title:     title,
+		body:      body,
+		payload: map[string]any{
+			"sync_group_id":   issue.GroupID.String(),
+			"sync_group_name": group,
+			"agent_id":        issue.AgentID.String(),
+			"agent_name":      agent,
+			"detail":          detail,
+		},
+	})
+}
+
 // -----------------------------------------------------------------------------
 // Internal event dispatch
 // -----------------------------------------------------------------------------
@@ -699,6 +760,8 @@ func isEventEnabled(cfg NotificationEventsConfig, eventType, override string) bo
 		return cfg.AgentOffline
 	case "agent_online":
 		return cfg.AgentOnline
+	case SyncIssueError, SyncIssueConflict, SyncIssueHubUnreachable:
+		return cfg.SyncIssue
 	default:
 		return true
 	}

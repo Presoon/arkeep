@@ -28,6 +28,14 @@ func TestRouter_UserRoleIsReadOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/destinations/" + id + "/reset-repository"},
 		{http.MethodPost, "/api/v1/policies"},
 		{http.MethodPatch, "/api/v1/policies/" + id},
+		{http.MethodPost, "/api/v1/sync-groups"},
+		{http.MethodPatch, "/api/v1/sync-groups/" + id},
+		{http.MethodDelete, "/api/v1/sync-groups/" + id},
+		{http.MethodPost, "/api/v1/sync-groups/" + id + "/members"},
+		{http.MethodPatch, "/api/v1/sync-groups/" + id + "/members/" + id},
+		{http.MethodDelete, "/api/v1/sync-groups/" + id + "/members/" + id},
+		{http.MethodPost, "/api/v1/sync-groups/" + id + "/members/" + id + "/rescan"},
+		{http.MethodPost, "/api/v1/sync-groups/" + id + "/members/" + id + "/revert"},
 		{http.MethodPost, "/api/v1/jobs/" + id + "/cancel"},
 		{http.MethodGet, "/api/v1/snapshots/" + id + "/browse"},
 		{http.MethodPost, "/api/v1/settings/smtp/test"},
@@ -46,7 +54,7 @@ func TestRouter_UserRoleIsReadOnly(t *testing.T) {
 	}
 
 	// Read routes stay open to the user role.
-	for _, path := range []string{"/api/v1/agents", "/api/v1/destinations", "/api/v1/policies", "/api/v1/jobs", "/api/v1/snapshots"} {
+	for _, path := range []string{"/api/v1/agents", "/api/v1/destinations", "/api/v1/policies", "/api/v1/jobs", "/api/v1/snapshots", "/api/v1/sync-groups"} {
 		t.Run("GET "+path, func(t *testing.T) {
 			resp := e.get(t, path, token)
 			_ = resp.Body.Close()
