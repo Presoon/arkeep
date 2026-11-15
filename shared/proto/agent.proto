@@ -98,6 +98,13 @@ service AgentService {
   // calls this RPC when the listing succeeded, so the server can never mistake
   // "could not list" for "the repository is empty".
   rpc ReportSnapshotReconcile(SnapshotReconcileReport) returns (SnapshotReconcileResponse);
+
+  // ReportSyncStatus is called by an agent with file sync enabled to report
+  // the state of every sync folder the server assigned to it with a
+  // JOB_TYPE_SYNC_CONFIG assignment. Sent when the state changes, not on a
+  // fixed schedule. A server that predates file sync answers Unimplemented,
+  // which the agent ignores.
+  rpc ReportSyncStatus(SyncStatusReport) returns (SyncStatusResponse);
 }
 
 // ─── Register ────────────────────────────────────────────────────────────────
@@ -133,6 +140,24 @@ message AgentCapabilities {
   // restic and rclone were always true: both binaries are embedded in the agent.
   reserved 2, 3;
   reserved "restic", "rclone";
+  // sync is set when file sync is enabled on the agent (ARKEEP_SYNC_ENABLED).
+  // Unset on agents that predate file sync or run without it: the server never
+  // sends them a sync configuration.
+  SyncCapability sync = 4;
+}
+
+// SyncCapability describes the Syncthing instance the agent supervises.
+message SyncCapability {
+  // device_id is the Syncthing device ID of the agent, derived from a
+  // certificate generated on its first start. The server hands it to the
+  // agent's peers, which is how devices are paired.
+  string device_id = 1;
+  // syncthing_version is the version of the embedded Syncthing binary.
+  string syncthing_version = 2;
+  // hub_addresses are the addresses ("tcp://host:22000") spokes dial this
+  // agent at. Set only on an agent started as a hub (ARKEEP_SYNC_HUB_ADDR),
+  // the only agents that accept connections; empty on a spoke.
+  repeated string hub_addresses = 3;
 }
 
 // RegisterResponse contains the identity the server assigns to this agent.
@@ -243,6 +268,16 @@ enum JobType {
   // The job_id carries a correlation_id; the agent responds by opening
   // UploadSnapshotDownload.
   JOB_TYPE_DOWNLOAD_SNAPSHOT_FILE = 9;
+  // JOB_TYPE_SYNC_CONFIG is a synthetic, non-persisted job type that carries
+  // the complete desired file-sync state of the agent (filesync.Config in
+  // shared/filesync, JSON). The agent reconciles Syncthing with it and
+  // reports the outcome via ReportSyncStatus. Sent when the agent connects
+  // and whenever its sync groups change, only to agents that advertise
+  // AgentCapabilities.sync.
+  JOB_TYPE_SYNC_CONFIG = 10;
+  // JOB_TYPE_SYNC_ACTION is a synthetic, non-persisted job type that asks the
+  // agent to rescan or revert one sync folder (filesync.Action, JSON).
+  JOB_TYPE_SYNC_ACTION = 11;
 }
 
 // ─── ReportJobStatus ─────────────────────────────────────────────────────────
@@ -546,3 +581,47 @@ message SnapshotReconcileReport {
 message SnapshotReconcileResponse {
   int64 deleted = 1;
 }
+
+// ─── ReportSyncStatus ────────────────────────────────────────────────────────
+
+// SyncStatusReport carries the state of every sync folder assigned to the
+// agent. A folder missing from the report is one the agent has not configured.
+message SyncStatusReport {
+  // agent_id identifies the reporting agent.
+  string agent_id = 1;
+  repeated SyncFolderStatus folders = 2;
+}
+
+// SyncFolderStatus is the state of one sync folder on the reporting agent.
+message SyncFolderStatus {
+  // folder_id is the Syncthing folder ID of the sync group.
+  string folder_id = 1;
+  // state is one of the filesync.State* values: idle, scanning, syncing,
+  // paused, error or needs_confirmation.
+  string state = 2;
+  // error explains the error and needs_confirmation states. Empty otherwise.
+  string error = 3;
+  // need_items and need_bytes are what the agent still has to download.
+  int64 need_items = 4;
+  int64 need_bytes = 5;
+  // global_bytes is the size of the folder once in sync.
+  int64 global_bytes = 6;
+  // conflicts is the number of *.sync-conflict-* files in the folder, and
+  // conflict_paths the first of them, relative to the folder. Always zero on
+  // the hub, where file names are encrypted.
+  int32 conflicts = 7;
+  repeated string conflict_paths = 8;
+  // hub_connected is true while a spoke is connected to the hub. On the hub
+  // itself it is always true.
+  bool hub_connected = 9;
+  // bootstrapped is true once a spoke has completed its initial sync and left
+  // receive-only mode. The server records it and stops asking for a bootstrap.
+  bool bootstrapped = 10;
+  // generation echoes filesync.Folder.Generation of the configuration this
+  // status was computed from. The server drops the status of a folder whose
+  // generation is no longer current (the member was re-added or moved since).
+  string generation = 11;
+}
+
+// SyncStatusResponse acknowledges receipt of the sync status report.
+message SyncStatusResponse {}

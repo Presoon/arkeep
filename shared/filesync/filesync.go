@@ -1,0 +1,235 @@
+// Package filesync holds the file-sync contract shared between the server and
+// the agent: the desired state the server sends on the job stream
+// (JOB_TYPE_SYNC_CONFIG), the actions it can request (JOB_TYPE_SYNC_ACTION)
+// and the rules both sides validate with. One definition means a field can
+// never drift between the two (see ADR 0018).
+package filesync
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+)
+
+// Roles of an agent in a sync group.
+const (
+	// RoleHub stores the group's data encrypted and relays it between spokes.
+	// It is the only member that accepts connections.
+	RoleHub = "hub"
+	// RoleSpoke holds the files in plain text and dials the hub.
+	RoleSpoke = "spoke"
+)
+
+// Modes of a spoke.
+const (
+	ModeSendReceive = "sendreceive"
+	ModeSendOnly    = "sendonly"
+	ModeReceiveOnly = "receiveonly"
+)
+
+// Folder states reported by the agent.
+const (
+	StateIdle     = "idle"
+	StateScanning = "scanning"
+	StateSyncing  = "syncing"
+	StatePaused   = "paused"
+	StateError    = "error"
+	// StateNeedsConfirmation: the member's path already holds files and an
+	// admin has not confirmed that they may be merged into the group. The
+	// folder is not configured until then.
+	StateNeedsConfirmation = "needs_confirmation"
+)
+
+// Actions the server can request on a folder.
+const (
+	ActionRescan = "rescan"
+	// ActionRevert undoes the local changes of a receive-only folder.
+	ActionRevert = "revert"
+)
+
+// Config is the complete desired sync state of one agent. The agent
+// reconciles Syncthing with it: a folder that is not listed is removed from
+// the Syncthing configuration, and its files stay on disk.
+type Config struct {
+	Folders []Folder `json:"folders"`
+}
+
+// Folder is one sync group as seen by one of its members.
+type Folder struct {
+	// FolderID is the Syncthing folder ID, identical on every member.
+	FolderID string `json:"folder_id"`
+	// Generation identifies this placement of the member: it changes when the
+	// member is added again or its path changes. The agent echoes it in its
+	// status, so the server can tell a report about an earlier placement from
+	// one about the current one.
+	Generation string `json:"generation"`
+	// Label is the sync group name, shown in Syncthing's own logs.
+	Label string `json:"label"`
+	Role  string `json:"role"`
+	// Path is the absolute directory of a spoke. Empty for the hub, which
+	// stores each folder under its own data directory.
+	Path string `json:"path,omitempty"`
+	// Mode is the mode a spoke runs in once its initial sync is complete.
+	Mode string `json:"mode,omitempty"`
+	// Password encrypts the folder towards the hub. Sent to spokes only: the
+	// hub never receives it.
+	Password string `json:"password,omitempty"`
+	// Bootstrapped is false until the spoke has completed its first full sync.
+	// Until then it runs receive-only, whatever its mode.
+	Bootstrapped bool `json:"bootstrapped"`
+	// AllowExisting confirms that a path which already holds files may join:
+	// its files are merged into the group.
+	AllowExisting  bool     `json:"allow_existing"`
+	Paused         bool     `json:"paused"`
+	IgnorePatterns []string `json:"ignore_patterns,omitempty"`
+	// VersioningDays keeps replaced and deleted files on the spoke for this
+	// many days (Syncthing trash can versioning). Zero disables it.
+	VersioningDays int `json:"versioning_days"`
+	// Devices are the peers of this member: the hub for a spoke, every spoke
+	// for the hub.
+	Devices []Device `json:"devices"`
+}
+
+// Device is a Syncthing peer.
+type Device struct {
+	DeviceID string `json:"device_id"`
+	Name     string `json:"name"`
+	// Addresses the peer is dialed at ("tcp://host:22000"). Set for the hub;
+	// empty for spokes, which are never dialed.
+	Addresses []string `json:"addresses,omitempty"`
+}
+
+// FolderStatus is the state of one folder on an agent, as the agent reports
+// it with ReportSyncStatus (see SyncFolderStatus in agent.proto).
+type FolderStatus struct {
+	FolderID      string
+	Generation    string
+	State         string
+	Error         string
+	NeedItems     int64
+	NeedBytes     int64
+	GlobalBytes   int64
+	Conflicts     int32
+	ConflictPaths []string
+	HubConnected  bool
+	Bootstrapped  bool
+}
+
+// Action is the payload of JOB_TYPE_SYNC_ACTION.
+type Action struct {
+	FolderID string `json:"folder_id"`
+	Action   string `json:"action"`
+}
+
+const (
+	pathMaxLen    = 4096
+	patternMaxLen = 1024
+	// MaxVersioningDays bounds VersioningDays.
+	MaxVersioningDays = 3650
+)
+
+var (
+	folderID   = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	windowsAbs = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	// deviceID is the canonical form Syncthing prints: 8 groups of 7 base32
+	// characters.
+	deviceID = regexp.MustCompile(`^([A-Z2-7]{7}-){7}[A-Z2-7]{7}$`)
+	// hubAddress is the only address form a hub may advertise. Relays,
+	// discovery and QUIC are not used (ADR 0018).
+	hubAddress = regexp.MustCompile(`^tcp://[A-Za-z0-9._\[\]:-]+:[0-9]{1,5}$`)
+)
+
+// ValidateFolderID validates a Syncthing folder ID generated by the server.
+// A hub derives a directory name from it.
+func ValidateFolderID(id string) error {
+	if !folderID.MatchString(id) {
+		return errors.New("invalid folder ID")
+	}
+	return nil
+}
+
+// ValidateMode reports whether mode is a spoke mode.
+func ValidateMode(mode string) error {
+	switch mode {
+	case ModeSendReceive, ModeSendOnly, ModeReceiveOnly:
+		return nil
+	}
+	return fmt.Errorf("mode must be one of %s, %s, %s", ModeSendReceive, ModeSendOnly, ModeReceiveOnly)
+}
+
+// ValidatePath validates the directory of a spoke. The server checks a path
+// meant for another machine, so the rule cannot use the local OS: a path is
+// absolute when it is a Unix absolute path or a Windows drive path.
+func ValidatePath(dir string) error {
+	if strings.TrimSpace(dir) != dir || dir == "" {
+		return errors.New("path must not be empty or padded with spaces")
+	}
+	if len(dir) > pathMaxLen {
+		return fmt.Errorf("path must not exceed %d characters", pathMaxLen)
+	}
+	if !strings.HasPrefix(dir, "/") && !windowsAbs.MatchString(dir) {
+		return errors.New("path must be absolute (/data/files or C:\\Users\\me\\files)")
+	}
+	for _, part := range strings.FieldsFunc(dir, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return errors.New("path must not contain \"..\"")
+		}
+	}
+	return nil
+}
+
+// ValidateIgnorePatterns validates the Syncthing ignore patterns of a group.
+// "#include" would make Syncthing read a file of the agent's host.
+func ValidateIgnorePatterns(patterns []string) error {
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == "" || strings.ContainsAny(p, "\r\n") {
+			return errors.New("ignore patterns must not be empty or span several lines")
+		}
+		if len(p) > patternMaxLen {
+			return fmt.Errorf("an ignore pattern must not exceed %d characters", patternMaxLen)
+		}
+		if strings.HasPrefix(strings.TrimSpace(p), "#include") {
+			return errors.New("ignore patterns must not use #include")
+		}
+	}
+	return nil
+}
+
+// PathsOverlap reports whether two directories of one machine are the same
+// or one contains the other, comparing them as written: separators, "." and
+// repeated slashes are normalised, and Windows drive paths are compared
+// without regard to case. Two sync folders on overlapping directories would
+// feed each other's files into both groups. The agent checks again against
+// the real filesystem, which also sees through symbolic links.
+func PathsOverlap(a, b string) bool {
+	a, b = cleanPath(a), cleanPath(b)
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// cleanPath brings a path to a comparable form with "/" separators.
+func cleanPath(p string) string {
+	windows := windowsAbs.MatchString(p)
+	p = strings.ReplaceAll(p, "\\", "/")
+	if windows {
+		p = strings.ToLower(p)
+	}
+	return strings.TrimRight(path.Clean(p), "/")
+}
+
+// ValidateDeviceID reports whether id looks like a Syncthing device ID.
+func ValidateDeviceID(id string) error {
+	if !deviceID.MatchString(id) {
+		return errors.New("invalid Syncthing device ID")
+	}
+	return nil
+}
+
+// ValidateHubAddress validates an address a hub advertises to its spokes.
+func ValidateHubAddress(addr string) error {
+	if !hubAddress.MatchString(addr) {
+		return fmt.Errorf("hub address %q must have the form tcp://host:port", addr)
+	}
+	return nil
+}
