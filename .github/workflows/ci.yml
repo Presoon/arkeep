@@ -62,10 +62,10 @@ jobs:
             -I shared/proto \
             shared/proto/agent.proto
 
-      - name: Download agent deps (restic + rclone)
+      - name: Download agent deps (restic + rclone + Syncthing)
         run: cd agent && go run ./scripts/download_deps.go
         env:
-          # restic is downloaded through the GitHub API (scripts/download_deps.go).
+          # restic and Syncthing are downloaded through the GitHub API (scripts/download_deps.go).
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Test shared
@@ -97,11 +97,11 @@ jobs:
         with:
           go-version-file: go.work
 
-      - name: Download agent deps (restic + rclone) for agent module
+      - name: Download agent deps (restic + rclone + Syncthing) for agent module
         if: matrix.module == 'agent'
         run: cd agent && go run ./scripts/download_deps.go
         env:
-          # restic is downloaded through the GitHub API (scripts/download_deps.go).
+          # restic and Syncthing are downloaded through the GitHub API (scripts/download_deps.go).
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Lint ${{ matrix.module }}
@@ -130,10 +130,10 @@ jobs:
         with:
           go-version-file: go.work
 
-      - name: Download agent deps (restic + rclone) for all release platforms
+      - name: Download agent deps (restic + rclone + Syncthing) for all release platforms
         run: cd agent && go run ./scripts/download_deps.go --all-platforms
         env:
-          # restic is downloaded through the GitHub API (scripts/download_deps.go).
+          # restic and Syncthing are downloaded through the GitHub API (scripts/download_deps.go).
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Cross-compile for linux/arm, linux/mips, linux/mipsle

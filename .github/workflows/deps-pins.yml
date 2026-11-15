@@ -2,8 +2,9 @@ name: Dependency pins
 
 # Refreshes the pins Dependabot cannot track (ADR 0013) and opens one pull
 # request against develop when something changed:
-#   - restic and rclone versions and SHA-256 digests (agent/scripts/deps.json),
-#     from GPG-verified upstream SHA256SUMS, with a 7-day release cooldown;
+#   - restic, rclone and Syncthing versions and SHA-256 digests
+#     (agent/scripts/deps.json), from GPG-verified upstream checksum files,
+#     with a 7-day release cooldown;
 #   - the Arkeep release used by the Helm chart (appVersion) and the compose
 #     examples (image tags), set to the latest Arkeep release;
 #   - the PostgreSQL image of the Helm chart and of the commented example in
@@ -37,7 +38,7 @@ jobs:
           ref: develop
           persist-credentials: false
 
-      - name: Update restic and rclone pins
+      - name: Update restic, rclone and Syncthing pins
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: agent/scripts/update-deps-pins.sh
@@ -84,16 +85,17 @@ jobs:
             deploy/helm/arkeep/Chart.yaml
             deploy/helm/arkeep/values.yaml
             deploy/docker/docker-compose*.yml
-          commit-message: "chore(deps): update restic, rclone and Arkeep release pins"
+          commit-message: "chore(deps): update restic, rclone, Syncthing and Arkeep release pins"
           committer: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
           author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
-          title: "chore(deps): update restic, rclone and Arkeep release pins"
+          title: "chore(deps): update restic, rclone, Syncthing and Arkeep release pins"
           labels: dependencies
           body: |
             Automated refresh of the pins Dependabot does not track (ADR 0013).
 
-            - `agent/scripts/deps.json`: restic and rclone versions and archive
-              SHA-256 digests, taken from the upstream `SHA256SUMS` after
+            - `agent/scripts/deps.json`: restic, rclone and Syncthing versions
+              and archive SHA-256 digests, taken from the upstream checksum
+              files (`SHA256SUMS`, Syncthing's `sha256sum.txt.asc`) after
               verifying their GPG signature against the maintainers' pinned key
               fingerprints. Releases younger than 7 days are not proposed yet.
             - `deploy/helm/arkeep/Chart.yaml` (`appVersion`) and the Arkeep
@@ -106,4 +108,5 @@ jobs:
 
             Review the upstream release notes before merging:
             [restic](https://github.com/restic/restic/releases) ·
-            [rclone](https://rclone.org/changelog/).
+            [rclone](https://rclone.org/changelog/) ·
+            [Syncthing](https://github.com/syncthing/syncthing/releases).

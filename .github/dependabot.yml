@@ -6,8 +6,8 @@
 # is proposed, so a hijacked release is usually yanked first. Security updates
 # are not subject to the cooldown.
 #
-# Not covered here: restic and rclone (agent/scripts/deps.json) and the Helm
-# appVersion, refreshed by .github/workflows/deps-pins.yml.
+# Not covered here: restic, rclone and Syncthing (agent/scripts/deps.json) and
+# the Helm appVersion, refreshed by .github/workflows/deps-pins.yml.
 version: 2
 updates:
   - package-ecosystem: "gomod"

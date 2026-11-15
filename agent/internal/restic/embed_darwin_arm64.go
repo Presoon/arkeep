@@ -4,5 +4,5 @@ package restic
 
 import "embed"
 
-//go:embed bin/restic_darwin_arm64 bin/rclone_darwin_arm64
+//go:embed bin/restic_darwin_arm64 bin/rclone_darwin_arm64 bin/syncthing_darwin_arm64
 var embeddedBins embed.FS

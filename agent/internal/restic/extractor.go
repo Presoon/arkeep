@@ -18,7 +18,8 @@ import (
 	"runtime"
 )
 
-// embeddedBins holds the restic and rclone binaries for the current platform.
+// embeddedBins holds the restic, rclone and Syncthing binaries for the current
+// platform.
 // It is declared in a platform-specific embed file (embed_<os>_<arch>.go) so
 // that each binary only carries the ~100 MB it actually needs at runtime,
 // rather than the ~473 MB total across all supported platforms.
@@ -34,6 +35,8 @@ import (
 //	bin/restic_darwin_amd64   bin/rclone_darwin_amd64
 //	bin/restic_darwin_arm64   bin/rclone_darwin_arm64
 //	bin/restic_windows_amd64.exe  bin/rclone_windows_amd64.exe
+//
+// Syncthing (file sync, ADR 0018) follows the same scheme: bin/syncthing_<os>_<arch>.
 
 // Extractor manages the lifecycle of the embedded binaries on disk.
 // It extracts restic and rclone to the state directory on first run and
@@ -64,7 +67,14 @@ func (e *Extractor) RclonePath() (string, error) {
 	return e.extract("rclone")
 }
 
-// extract extracts the named binary (either "restic" or "rclone") for the
+// SyncthingPath extracts the Syncthing binary for the current platform (if
+// needed) and returns its absolute path. Only agents running with file sync
+// enabled call it, so the others never write the binary to disk.
+func (e *Extractor) SyncthingPath() (string, error) {
+	return e.extract("syncthing")
+}
+
+// extract extracts the named binary ("restic", "rclone" or "syncthing") for the
 // current GOOS/GOARCH and returns its path on disk.
 //
 // Extraction logic:

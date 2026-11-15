@@ -4,5 +4,5 @@ package restic
 
 import "embed"
 
-//go:embed bin/restic_windows_amd64.exe bin/rclone_windows_amd64.exe
+//go:embed bin/restic_windows_amd64.exe bin/rclone_windows_amd64.exe bin/syncthing_windows_amd64.exe
 var embeddedBins embed.FS

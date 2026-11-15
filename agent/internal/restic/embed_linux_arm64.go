@@ -4,5 +4,5 @@ package restic
 
 import "embed"
 
-//go:embed bin/restic_linux_arm64 bin/rclone_linux_arm64
+//go:embed bin/restic_linux_arm64 bin/rclone_linux_arm64 bin/syncthing_linux_arm64
 var embeddedBins embed.FS

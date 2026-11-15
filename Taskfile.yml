@@ -9,8 +9,8 @@ vars:
     sh: date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown"
   LDFLAGS: "-s -w -X main.version={{.VERSION}} -X main.commit={{.COMMIT}} -X main.date={{.BUILD_DATE}}"
 
-  # Versions and SHA-256 digests of the embedded restic and rclone binaries
-  # live in agent/scripts/deps.json (task deps:pins:update).
+  # Versions and SHA-256 digests of the embedded restic, rclone and Syncthing
+  # binaries live in agent/scripts/deps.json (task deps:pins:update).
 
 tasks:
   # ─── Build ──────────────────────────────────────────────────────────────────
@@ -32,14 +32,14 @@ tasks:
       - go build -ldflags="{{.LDFLAGS}}" -o ../bin/arkeep-server ./cmd/server
 
   build:agent:
-    desc: Build agent binary (embeds restic + rclone — downloads them first if missing)
+    desc: Build agent binary (embeds restic + rclone + Syncthing — downloads them first if missing)
     deps: [deps:download]
     dir: agent
     cmd: go build -ldflags="{{.LDFLAGS}}" -o ../bin/arkeep-agent ./cmd/agent
 
   # ─── Embedded dependencies ──────────────────────────────────────────────────
   deps:download:
-    desc: Download restic and rclone binaries for the current platform into agent/internal/restic/bin/
+    desc: Download restic, rclone and Syncthing binaries for the current platform into agent/internal/restic/bin/
     # Uses a pure-Go script so that the same command works identically on
     # Linux, macOS, and Windows (cmd.exe) without requiring bash, curl,
     # bzip2, or unzip. The script is idempotent: already-present binaries
@@ -57,6 +57,11 @@ tasks:
     dir: agent
     cmd: go run ./scripts/download_deps.go
 
+  deps:download:syncthing:
+    desc: Download Syncthing binary for the current platform (delegates to the shared Go script)
+    dir: agent
+    cmd: go run ./scripts/download_deps.go
+
   # ─── Dependency maintenance (ADR 0013) ──────────────────────────────────────
   # Day to day, Dependabot and .github/workflows/deps-pins.yml keep every pin
   # current with weekly pull requests. These tasks do the same by hand.
@@ -71,7 +76,7 @@ tasks:
     cmd: bash scripts/check-pins.sh
 
   deps:pins:update:
-    desc: Update restic and rclone to their latest releases (7-day cooldown), with GPG-verified SHA-256 pins
+    desc: Update restic, rclone and Syncthing to their latest releases (7-day cooldown), with GPG-verified SHA-256 pins
     cmd: bash agent/scripts/update-deps-pins.sh
 
   deps:vulncheck:
@@ -86,8 +91,8 @@ tasks:
   deps:update:
     desc: Bump every Go and npm dependency to its latest version, then re-check pins and vulnerabilities
     # Base images, compose images and actions are bumped by Dependabot (their
-    # digests and SHAs are resolved against the registries), and restic/rclone
-    # by deps:pins:update.
+    # digests and SHAs are resolved against the registries), and
+    # restic/rclone/Syncthing by deps:pins:update.
     cmds:
       - for: [shared, server, agent]
         cmd: cd {{.ITEM}} && go get -u ./... && go mod tidy

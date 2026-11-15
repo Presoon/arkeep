@@ -4,5 +4,5 @@ package restic
 
 import "embed"
 
-//go:embed bin/restic_linux_mips bin/rclone_linux_mips
+//go:embed bin/restic_linux_mips bin/rclone_linux_mips bin/syncthing_linux_mips
 var embeddedBins embed.FS
