@@ -39,6 +39,11 @@ Environment=HOME=/root
 #
 # Disable TLS (same-machine only — must also set ARKEEP_GRPC_INSECURE on server):
 #   ARKEEP_GRPC_INSECURE=true
+#
+# Take part in file sync groups (off by default, see docs/operations/file-sync.md):
+#   ARKEEP_SYNC_ENABLED=true
+# and, on the one machine that acts as the hub, the address the others reach it at:
+#   ARKEEP_SYNC_HUB_ADDR=nas.example.com:22000
 EnvironmentFile=/etc/arkeep/agent.env
 
 Restart=on-failure

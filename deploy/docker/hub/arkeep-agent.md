@@ -4,7 +4,7 @@
 
 Open-source, self-hosted control for [Restic](https://restic.net/) and [Rclone](https://rclone.org/): one server, a lightweight agent on every machine, one dashboard.
 
-This image runs the **Arkeep agent** on a machine you want to back up. It dials out to the [Arkeep server](https://hub.docker.com/r/arkeepio/arkeep-server) over gRPC, enrolls on first start and switches to mTLS on its own. The agent never listens on a port, so it works behind NAT and firewalls. restic and rclone are embedded: nothing else to install.
+This image runs the **Arkeep agent** on a machine you want to back up. It dials out to the [Arkeep server](https://hub.docker.com/r/arkeepio/arkeep-server) over gRPC, enrolls on first start and switches to mTLS on its own. The agent never listens on a port, so it works behind NAT and firewalls. restic, rclone and Syncthing are embedded: nothing else to install.
 
 **[Website](https://arkeep.io)** · **[Documentation](https://arkeep.io/docs/)** · **[Quickstart](https://arkeep.io/docs/quickstart/)** · **[GitHub](https://github.com/arkeep-io/arkeep)**
 
@@ -54,13 +54,15 @@ The agent runs as root by default, to read files owned by any user. Set `PUID` (
 | `ARKEEP_AGENT_SECRET` | yes | Must match the server |
 | `ARKEEP_SERVER_HTTP_ADDR` | no | Server HTTPS URL for enrollment, required behind a reverse proxy |
 | `ARKEEP_AGENT_HOSTNAME` | no | Name shown in the GUI (default: the host's name) |
+| `ARKEEP_SYNC_ENABLED` | no | `true` to take part in file sync groups (off by default) |
+| `ARKEEP_SYNC_HUB_ADDR` | no | Makes the agent a file-sync hub reachable at this `host:port`: the only case where an agent listens on a port (22000/tcp) |
 | `PUID` / `PGID` | no | Run as this user instead of root |
 
 Every option is in the [agent configuration reference](https://arkeep.io/docs/reference/agent-config/).
 
 ## Security
 
-Images are built by GoReleaser in GitHub Actions from a digest-pinned Alpine base and scanned with Trivy. The embedded restic and rclone binaries are pinned by SHA-256 and verified against their upstream GPG signatures. Report vulnerabilities privately as described in [SECURITY.md](https://github.com/arkeep-io/arkeep/blob/main/SECURITY.md).
+Images are built by GoReleaser in GitHub Actions from a digest-pinned Alpine base and scanned with Trivy. The embedded restic, rclone and Syncthing binaries are pinned by SHA-256 and verified against their upstream GPG signatures. Report vulnerabilities privately as described in [SECURITY.md](https://github.com/arkeep-io/arkeep/blob/main/SECURITY.md).
 
 ## License
 

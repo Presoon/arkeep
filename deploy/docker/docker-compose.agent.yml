@@ -1,7 +1,8 @@
 # deploy/docker/docker-compose.agent.yml — Agent-only deployment
 #
 # Use this on a machine you want to back up. The agent connects outbound
-# to the Arkeep server via gRPC — no inbound ports are required.
+# to the Arkeep server via gRPC — no inbound ports are required (the one
+# exception is an agent you make a file-sync hub, see below).
 #
 # Quick start:
 #   cd deploy/docker
@@ -38,6 +39,17 @@ services:
       # agent does not have write permission as root.
       #   PUID: "${PUID:-}"
       #   PGID: "${PGID:-}"
+      # ── File sync (optional) ─────────────────────────────────────────────────
+      # Off by default. Enable it on every agent that takes part in a sync group
+      # (docs/operations/file-sync.md):
+      #   ARKEEP_SYNC_ENABLED: "true"
+      # A spoke writes to the synced directory: mount it read-write below, e.g.
+      #   - /home/me/projects:/hostfs/home/me/projects:rw
+      #
+      # Hub only — the always-on machine that stores the encrypted copy and is
+      # the only one with an open port. Set the address the other agents reach
+      # it at, and publish the port (see "ports" below):
+      #   ARKEEP_SYNC_HUB_ADDR: "nas.example.com:22000"
       # ── gRPC TLS ───────────────────────────────────────────────────────────────
       # Auto-enrollment (default): on first startup the agent calls the server's
       # HTTP API to obtain a signed client certificate. The CA and client cert are
@@ -56,7 +68,13 @@ services:
       #
       # Disable TLS entirely (development / same-machine only — never in production):
       #   ARKEEP_GRPC_INSECURE: "true"
+    # File-sync hub only: the port spokes connect to. Leave it commented on
+    # every other agent, which needs no inbound port.
+    # ports:
+    #   - "22000:22000"
     volumes:
+      # Agent state. On a file-sync hub it also holds the encrypted copy of
+      # every sync group (syncthing/hub): give it room.
       - arkeep-agent-data:/var/lib/arkeep-agent
       # ── Host filesystem mount ─────────────────────────────────────────────────
       # Mounts the entire host filesystem so any path entered in the UI resolves
