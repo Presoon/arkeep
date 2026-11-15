@@ -5,6 +5,7 @@
 //   - StreamJobs loop (receiving job assignments and forwarding to the executor)
 //   - StreamLogs (streaming job log lines to the server in real time)
 //   - ReportJobStatus (notifying the server of job lifecycle transitions)
+//   - File sync (handing the desired state to the sync service, reporting its status)
 //   - Automatic reconnection with exponential backoff + jitter on any failure
 //
 // The Manager implements executor.LogSink and executor.StatusReporter so the
@@ -49,6 +50,7 @@ import (
 	"github.com/arkeep-io/arkeep/agent/internal/executor"
 	"github.com/arkeep-io/arkeep/agent/internal/metrics"
 	"github.com/arkeep-io/arkeep/agent/internal/restic"
+	"github.com/arkeep-io/arkeep/shared/filesync"
 	proto "github.com/arkeep-io/arkeep/shared/proto"
 )
 
@@ -166,6 +168,27 @@ type Config struct {
 	ServerHTTPAddr string
 	// Insecure disables TLS entirely. For development only — never use in production.
 	Insecure bool
+	// Sync is the file-sync service of an agent started with --sync-enabled.
+	// Nil otherwise: the agent then advertises no sync capability and the
+	// server never sends it a sync configuration.
+	Sync SyncService
+}
+
+// SyncService is the part of the file-sync service (agent/internal/syncthing)
+// the connection manager drives: it advertises its identity at registration
+// and hands over what the server sends on the job stream.
+type SyncService interface {
+	// DeviceID is the Syncthing device ID of this agent.
+	DeviceID() string
+	// Version is the version of the embedded Syncthing.
+	Version() string
+	// HubAddresses are the addresses spokes dial this agent at; empty unless
+	// the agent was started as a hub.
+	HubAddresses() []string
+	// ApplyConfig records the desired sync state. It must not block.
+	ApplyConfig(cfg filesync.Config)
+	// Action runs a folder action (rescan, revert).
+	Action(ctx context.Context, action filesync.Action) error
 }
 
 // Manager maintains the persistent gRPC connection to the server.
@@ -524,6 +547,13 @@ func (m *Manager) register(ctx context.Context, client proto.AgentServiceClient)
 	caps := &proto.AgentCapabilities{
 		Docker: m.cfg.DockerAvailable,
 	}
+	if m.cfg.Sync != nil {
+		caps.Sync = &proto.SyncCapability{
+			DeviceId:         m.cfg.Sync.DeviceID(),
+			SyncthingVersion: m.cfg.Sync.Version(),
+			HubAddresses:     m.cfg.Sync.HubAddresses(),
+		}
+	}
 
 	resp, err := client.Register(ctx, &proto.RegisterRequest{
 		Hostname:     hostname,
@@ -619,6 +649,18 @@ func (m *Manager) jobStreamLoop(ctx context.Context, client proto.AgentServiceCl
 			continue
 		}
 
+		// SYNC_CONFIG carries the complete desired file-sync state and
+		// SYNC_ACTION a rescan or revert request. Neither is a job: the sync
+		// service handles them and answers through ReportSyncStatus.
+		if assignment.Type == proto.JobType_JOB_TYPE_SYNC_CONFIG {
+			m.handleSyncConfig(assignment.Payload)
+			continue
+		}
+		if assignment.Type == proto.JobType_JOB_TYPE_SYNC_ACTION {
+			go m.handleSyncAction(ctx, assignment.Payload)
+			continue
+		}
+
 		// CANCEL tells the executor to abort the running or queued job.
 		if assignment.Type == proto.JobType_JOB_TYPE_CANCEL {
 			m.exec.Cancel(assignment.JobId)
@@ -696,6 +738,94 @@ func (m *Manager) handleVolumeListRequest(correlationID, agentID string) {
 			zap.Error(err),
 		)
 	}
+}
+
+// handleSyncConfig hands the desired file-sync state to the sync service.
+// A payload that cannot be decoded is dropped: applying half of it could
+// remove folders the server still wants.
+func (m *Manager) handleSyncConfig(payload []byte) {
+	if m.cfg.Sync == nil {
+		m.logger.Warn("received a sync configuration but file sync is not enabled on this agent")
+		return
+	}
+	// An empty list makes the agent drop every folder it syncs, so it must be
+	// said in so many words: a payload without the list is not one.
+	var raw struct {
+		Folders *[]filesync.Folder `json:"folders"`
+	}
+	if err := json.Unmarshal(payload, &raw); err != nil || raw.Folders == nil {
+		m.logger.Error("ignoring a malformed sync configuration", zap.Error(err))
+		return
+	}
+	m.logger.Info("sync configuration received", zap.Int("folders", len(*raw.Folders)))
+	m.cfg.Sync.ApplyConfig(filesync.Config{Folders: *raw.Folders})
+}
+
+// handleSyncAction runs a rescan or revert requested by the server. Runs in
+// its own goroutine so it does not block the job stream loop.
+func (m *Manager) handleSyncAction(ctx context.Context, payload []byte) {
+	if m.cfg.Sync == nil {
+		m.logger.Warn("received a sync action but file sync is not enabled on this agent")
+		return
+	}
+	var action filesync.Action
+	if err := json.Unmarshal(payload, &action); err != nil {
+		m.logger.Error("failed to parse sync action", zap.Error(err))
+		return
+	}
+	if err := m.cfg.Sync.Action(ctx, action); err != nil {
+		m.logger.Warn("sync action failed",
+			zap.String("folder_id", action.FolderID),
+			zap.String("action", action.Action),
+			zap.Error(err),
+		)
+	}
+}
+
+// ReportSyncStatus sends the state of the agent's sync folders to the server.
+// It returns an error while the agent is not connected, so the sync service
+// reports again later. Implements syncthing.Reporter.
+func (m *Manager) ReportSyncStatus(ctx context.Context, folders []filesync.FolderStatus) error {
+	m.mu.RLock()
+	client := m.client
+	agentID := m.agentID
+	sessionCtx := m.sessionCtx
+	m.mu.RUnlock()
+
+	if client == nil || agentID == "" {
+		return errors.New("connection: not connected to the server")
+	}
+
+	report := &proto.SyncStatusReport{AgentId: agentID}
+	for _, f := range folders {
+		report.Folders = append(report.Folders, &proto.SyncFolderStatus{
+			FolderId:      f.FolderID,
+			Generation:    f.Generation,
+			State:         f.State,
+			Error:         f.Error,
+			NeedItems:     f.NeedItems,
+			NeedBytes:     f.NeedBytes,
+			GlobalBytes:   f.GlobalBytes,
+			Conflicts:     f.Conflicts,
+			ConflictPaths: f.ConflictPaths,
+			HubConnected:  f.HubConnected,
+			Bootstrapped:  f.Bootstrapped,
+		})
+	}
+
+	// sessionCtx carries the agent secret; ctx bounds the call to the life of
+	// the sync service.
+	callCtx, cancel := context.WithTimeout(sessionCtx, 30*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+
+	_, err := client.ReportSyncStatus(callCtx, report)
+	if grpcstatus.Code(err) == codes.Unimplemented {
+		// A server that predates file sync: nothing to report to.
+		return nil
+	}
+	return err
 }
 
 // snapshotAccess is the part of the snapshot browse and download payloads

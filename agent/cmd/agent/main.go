@@ -7,9 +7,10 @@
 //  3. Extract embedded restic and rclone binaries (idempotent)
 //  4. Optionally connect to Docker (non-fatal if unavailable)
 //  5. Build executor (job queue + restic wrapper + hooks runner)
-//  6. Build connection manager (gRPC client)
-//  7. Start executor worker and connection loop
-//  8. Block until SIGINT/SIGTERM, then graceful shutdown
+//  6. Optionally prepare file sync (the embedded Syncthing, opt-in)
+//  7. Build connection manager (gRPC client)
+//  8. Start executor worker, file sync and connection loop
+//  9. Block until SIGINT/SIGTERM, then graceful shutdown
 package main
 
 import (
@@ -32,6 +33,8 @@ import (
 	"github.com/arkeep-io/arkeep/agent/internal/executor"
 	"github.com/arkeep-io/arkeep/agent/internal/hooks"
 	"github.com/arkeep-io/arkeep/agent/internal/restic"
+	"github.com/arkeep-io/arkeep/agent/internal/syncthing"
+	"github.com/arkeep-io/arkeep/shared/filesync"
 )
 
 var (
@@ -51,6 +54,9 @@ type config struct {
 	grpcInsecure   bool
 	dockerHostRoot string
 	hostname       string
+	syncEnabled    bool
+	syncHubAddr    string
+	syncListenAddr string
 }
 
 func main() {
@@ -86,6 +92,9 @@ receives backup jobs, and executes them using the embedded restic binary.`,
 	root.PersistentFlags().StringVar(&cfg.serverHTTPAddr, "server-http-addr", envOrDefault("ARKEEP_SERVER_HTTP_ADDR", ""), "Base URL of the server HTTP API for enrollment (default: derived from --server-addr with port 8080)")
 	root.PersistentFlags().StringVar(&cfg.dockerHostRoot, "docker-host-root", envOrDefault("ARKEEP_DOCKER_HOST_ROOT", ""), "Container path where the host filesystem is mounted (default: /hostfs when running inside Docker, empty otherwise). Override only if you mount the host filesystem at a custom path.")
 	root.PersistentFlags().StringVar(&cfg.hostname, "hostname", envOrDefault("ARKEEP_AGENT_HOSTNAME", ""), "Hostname reported to the server and recorded on snapshots (default: the host's hostname, read from <docker-host-root>/etc/hostname inside Docker)")
+	root.PersistentFlags().BoolVar(&cfg.syncEnabled, "sync-enabled", envOrDefault("ARKEEP_SYNC_ENABLED", "false") == "true", "Enable file sync: the agent runs the embedded Syncthing and joins the sync groups the server assigns to it")
+	root.PersistentFlags().StringVar(&cfg.syncHubAddr, "sync-hub-addr", envOrDefault("ARKEEP_SYNC_HUB_ADDR", ""), "Make this agent a sync hub reachable by the other agents at this address (host:port, comma-separated for several). A hub is the only agent that listens for sync connections; leave empty on every other machine")
+	root.PersistentFlags().StringVar(&cfg.syncListenAddr, "sync-listen-addr", envOrDefault("ARKEEP_SYNC_LISTEN_ADDR", ":22000"), "Address a sync hub listens on (host:port or :port). Ignored unless --sync-hub-addr is set")
 
 	return root
 }
@@ -185,6 +194,28 @@ func run(ctx context.Context, cfg *config) error {
 	// --- Executor ---
 	exec := executor.New(wrapper, dockerClient, hooksRunner, logger, cfg.dockerHostRoot, hostname)
 
+	// --- File sync (optional) ---
+	// Opt-in: without --sync-enabled Syncthing is neither extracted nor
+	// started, and the agent behaves exactly as it did before file sync.
+	var syncSvc *syncthing.Service
+	if cfg.syncEnabled {
+		if syncSvc, err = newSyncService(cfg, extractor, exec.TranslateLocalPath, logger); err != nil {
+			return fmt.Errorf("failed to prepare file sync: %w", err)
+		}
+		logger.Info("file sync enabled",
+			zap.String("device_id", syncSvc.DeviceID()),
+			zap.String("syncthing_version", syncSvc.Version()),
+			zap.Strings("hub_addresses", syncSvc.HubAddresses()),
+		)
+	} else {
+		if cfg.syncHubAddr != "" {
+			logger.Warn("--sync-hub-addr is set but file sync is not enabled (--sync-enabled): ignoring it")
+		}
+		// File sync was turned off: a Syncthing that outlived a killed agent
+		// must not keep syncing.
+		syncthing.StopLeftover(cfg.stateDir, logger)
+	}
+
 	// --- Load mTLS credentials from state-dir (written by enrollment) ---
 	// If all three files are present the agent was enrolled previously and can
 	// skip the enrollment step. cfg.grpcTLSCA is only overwritten when it was
@@ -222,6 +253,10 @@ func run(ctx context.Context, cfg *config) error {
 		ClientKeyFile:   clientKeyFile,
 		Insecure:        cfg.grpcInsecure,
 	}
+	// A nil *syncthing.Service must stay a nil interface.
+	if syncSvc != nil {
+		connCfg.Sync = syncSvc
+	}
 
 	// Pass dockerClient and wrapper so the connection manager can handle
 	// JOB_TYPE_LIST_VOLUMES, JOB_TYPE_LIST_SNAPSHOT_FILES, and
@@ -246,6 +281,16 @@ func run(ctx context.Context, cfg *config) error {
 		close(execDone)
 	}()
 
+	// File sync reports through the connection manager and stops Syncthing
+	// when ctx is cancelled.
+	syncDone := make(chan struct{})
+	go func() {
+		if syncSvc != nil {
+			syncSvc.Run(ctx, mgr)
+		}
+		close(syncDone)
+	}()
+
 	// mgr.Run blocks until ctx is cancelled (SIGINT/SIGTERM).
 	mgr.Run(ctx)
 
@@ -257,14 +302,64 @@ func run(ctx context.Context, cfg *config) error {
 
 	select {
 	case <-execDone:
-		logger.Info("arkeep agent stopped cleanly")
 	case <-shutdownTimer.C:
 		logger.Warn("executor did not finish within shutdown timeout — exiting anyway",
+			zap.Duration("timeout", shutdownTimeout),
+		)
+		return nil
+	}
+
+	// Syncthing closes its database before exiting: give it the rest of the
+	// timeout. Left running, the next agent start stops it first.
+	select {
+	case <-syncDone:
+		logger.Info("arkeep agent stopped cleanly")
+	case <-shutdownTimer.C:
+		logger.Warn("syncthing did not stop within shutdown timeout — exiting anyway",
 			zap.Duration("timeout", shutdownTimeout),
 		)
 	}
 
 	return nil
+}
+
+// newSyncService extracts the embedded Syncthing binary and prepares the
+// file-sync service from the --sync-* flags. translatePath maps the paths of
+// sync folders the way backup sources are mapped (see --docker-host-root).
+func newSyncService(cfg *config, extractor *restic.Extractor, translatePath func(string) string, logger *zap.Logger) (*syncthing.Service, error) {
+	hubAddrs, err := parseHubAddrs(cfg.syncHubAddr)
+	if err != nil {
+		return nil, err
+	}
+	bin, err := extractor.SyncthingPath()
+	if err != nil {
+		return nil, err
+	}
+	return syncthing.New(syncthing.Config{
+		Binary:        bin,
+		StateDir:      cfg.stateDir,
+		HubAddresses:  hubAddrs,
+		ListenAddr:    "tcp://" + cfg.syncListenAddr,
+		TranslatePath: translatePath,
+	}, logger)
+}
+
+// parseHubAddrs turns the comma-separated host:port list of --sync-hub-addr
+// into the addresses the hub advertises ("tcp://host:port").
+func parseHubAddrs(raw string) ([]string, error) {
+	var addrs []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		addr := "tcp://" + strings.TrimPrefix(part, "tcp://")
+		if err := filesync.ValidateHubAddress(addr); err != nil {
+			return nil, fmt.Errorf("invalid --sync-hub-addr: %w", err)
+		}
+		addrs = append(addrs, addr)
+	}
+	return addrs, nil
 }
 
 // defaultStateDir returns the platform-appropriate default state directory.
