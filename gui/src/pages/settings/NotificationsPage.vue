@@ -39,6 +39,7 @@ const schema = toTypedSchema(
         job_failure: z.boolean(),
         agent_offline: z.boolean(),
         agent_online: z.boolean(),
+        sync_issue: z.boolean(),
         email_enabled: z.boolean(),
         webhook_enabled: z.boolean(),
         webhook_url: z.string(),
@@ -57,6 +58,7 @@ const { handleSubmit, resetForm, setValues, isSubmitting } = useForm({
         job_failure: true,
         agent_offline: true,
         agent_online: false,
+        sync_issue: true,
         email_enabled: true,
         webhook_enabled: false,
         webhook_url: '',
@@ -68,6 +70,7 @@ const { value: jobSuccess } = useField<boolean>('job_success')
 const { value: jobFailure } = useField<boolean>('job_failure')
 const { value: agentOffline } = useField<boolean>('agent_offline')
 const { value: agentOnline } = useField<boolean>('agent_online')
+const { value: syncIssue } = useField<boolean>('sync_issue')
 const { value: emailEnabled } = useField<boolean>('email_enabled')
 const { value: webhookEnabled } = useField<boolean>('webhook_enabled')
 const { value: webhookUrl, errorMessage: webhookUrlError } = useField<string>('webhook_url')
@@ -132,6 +135,7 @@ const submit = handleSubmit(async (values) => {
                     job_failure: values.job_failure,
                     agent_offline: values.agent_offline,
                     agent_online: values.agent_online,
+                    sync_issue: values.sync_issue,
                     email_enabled: values.email_enabled,
                 },
             }),
@@ -277,6 +281,24 @@ const sendTestWebhook = handleSubmit(async (values) => {
                     </div>
                     <Switch :model-value="agentOnline"
                         @update:model-value="agentOnline = $event" />
+                </div>
+            </div>
+
+            <Separator />
+
+            <!-- ── File sync ───────────────────────────────────────────────── -->
+            <div class="flex flex-col gap-3">
+                <p class="text-sm font-medium">File Sync</p>
+
+                <div class="flex items-center justify-between rounded-lg border px-4 py-3">
+                    <div>
+                        <p class="text-sm font-medium">Sync problem</p>
+                        <p class="text-xs text-muted-foreground">
+                            Send a notification when a synced folder reports an error or a conflict, or a machine
+                            cannot reach its hub.
+                        </p>
+                    </div>
+                    <Switch :model-value="syncIssue" @update:model-value="syncIssue = $event" />
                 </div>
             </div>
 

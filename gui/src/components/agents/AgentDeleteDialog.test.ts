@@ -9,10 +9,11 @@ vi.mock('@/services/api', async (importActual) => ({
 }))
 
 const agent = { id: 'a1', name: 'nas' }
-const free = { policies: [], destinations: [] }
+const free = { policies: [], destinations: [], sync_groups: [] }
 const inUse = {
   policies: [{ id: 'p1', name: 'Laptop' }],
   destinations: [{ id: 'd1', name: 'Offsite' }],
+  sync_groups: [{ id: 'g1', name: 'Documents' }],
 }
 
 // openDialog mounts the dialog closed and opens it, as the agents pages do.
@@ -53,6 +54,7 @@ describe('AgentDeleteDialog', () => {
     expect(usage.text()).toContain('Offsite')
     expect(usage.find('a[href="/policies/p1"]').exists()).toBe(true)
     expect(usage.find('a[href="/destinations/d1"]').exists()).toBe(true)
+    expect(usage.find('a[href="/sync/g1"]').exists()).toBe(true)
     expect(deleteButton(wrapper).attributes('disabled')).toBeDefined()
   })
 

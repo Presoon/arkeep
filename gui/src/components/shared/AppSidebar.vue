@@ -4,6 +4,7 @@ import type { SidebarProps } from "@/components/ui/sidebar"
 import {
     Archive,
     ClipboardList,
+    FolderSync,
     HardDrive,
     LayoutDashboard,
     ScrollText,
@@ -65,6 +66,7 @@ const nav: NavSection[] = [
             { title: 'Agents', url: '/agents', icon: Server },
             { title: 'Policies', url: '/policies', icon: Shield },
             { title: 'Destinations', url: '/destinations', icon: HardDrive },
+            { title: 'File Sync', url: '/sync', icon: FolderSync },
         ],
     },
     {

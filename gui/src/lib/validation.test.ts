@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { integerInRange, isHttpURL, MIN_PASSWORD_LENGTH, passwordSchema } from './validation'
+import {
+  ignorePatternsSchema, integerInRange, isHttpURL, MIN_PASSWORD_LENGTH, parseIgnorePatterns, passwordSchema, syncPathSchema,
+} from './validation'
 
 // firstMessage returns the first validation error of a failed parse, or
 // undefined when the value is valid.
@@ -48,5 +50,39 @@ describe('isHttpURL', () => {
     ['', false],
   ])('%s', (value, want) => {
     expect(isHttpURL(value)).toBe(want)
+  })
+})
+
+describe('syncPathSchema', () => {
+  const notAbsolute = 'Path must be absolute, e.g. /data/files or C:\\Users\\me\\files'
+
+  it.each([
+    ['unix path', '/data/files', undefined],
+    ['windows path', 'C:\\Users\\me\\files', undefined],
+    ['windows path with slashes', 'd:/files', undefined],
+    ['empty', '', 'Path is required'],
+    ['padded', ' /data', 'Path must not start or end with spaces'],
+    ['relative', 'data/files', notAbsolute],
+    ['drive without separator', 'C:files', notAbsolute],
+    ['parent segment', '/data/../etc', 'Path must not contain ".."'],
+    ['parent segment on windows', 'C:\\data\\..\\x', 'Path must not contain ".."'],
+    ['dots inside a name', '/data/..hidden', undefined],
+  ])('%s', (_, value, want) => {
+    expect(firstMessage(syncPathSchema.safeParse(value))).toBe(want)
+  })
+})
+
+describe('ignore patterns', () => {
+  it('reads one pattern per line and drops blank lines', () => {
+    expect(parseIgnorePatterns('*.tmp\r\n\n  node_modules  \n')).toEqual(['*.tmp', 'node_modules'])
+  })
+
+  it.each([
+    ['none', '', undefined],
+    ['plain patterns', '*.tmp\n(?d).DS_Store', undefined],
+    ['include', '*.tmp\n#include .stignore-extra', 'Ignore patterns must not use #include'],
+    ['too long', 'a'.repeat(1025), 'An ignore pattern must not exceed 1024 characters'],
+  ])('%s', (_, value, want) => {
+    expect(firstMessage(ignorePatternsSchema.safeParse(value))).toBe(want)
   })
 })

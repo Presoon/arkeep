@@ -8,7 +8,7 @@ vi.mock('@/services/api', async (importActual) => ({
   api: vi.fn(),
 }))
 
-const events = { job_success: false, job_failure: true, agent_offline: true, agent_online: false, email_enabled: true }
+const events = { job_success: false, job_failure: true, agent_offline: true, agent_online: false, sync_issue: true, email_enabled: true }
 
 // openPage mounts the page with the stored events and webhook (null = none).
 async function openPage(webhook: { url: string; enabled: boolean } | null) {
@@ -71,6 +71,17 @@ describe('NotificationsPage', () => {
 
     expect(wrapper.text()).toContain('Must be an http(s) URL')
     expect(putBody('/api/v1/settings/webhook')).toBeUndefined()
+  })
+
+  it('turns sync problem notifications off', async () => {
+    const wrapper = await openPage(null)
+    // The sync switch comes right before the email and webhook ones.
+    const toggle = wrapper.findAllComponents({ name: 'Switch' }).at(-3)!
+    toggle.vm.$emit('update:modelValue', false)
+    await wrapper.vm.$nextTick()
+    await submitForm(wrapper)
+
+    expect(putBody('/api/v1/settings/notifications')).toEqual({ ...events, sync_issue: false })
   })
 
   it('saves an enabled webhook', async () => {

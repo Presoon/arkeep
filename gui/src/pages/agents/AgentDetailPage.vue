@@ -39,7 +39,8 @@ import {
 } from '@lucide/vue'
 import { api, apiErrorMessage } from '@/services/api'
 import { wsClient } from '@/services/websocket'
-import type { Agent, AgentStatus, Job, ApiResponse } from '@/types'
+import type { Agent, AgentStatus, Job, ApiResponse, PaginatedResponse, SyncGroup } from '@/types'
+import { memberStatus } from '@/lib/syncUtils'
 import AgentSheet from '@/components/agents/AgentSheet.vue'
 import AgentDeleteDialog from '@/components/agents/AgentDeleteDialog.vue'
 import {
@@ -87,6 +88,20 @@ interface JobListResponse { items: Job[]; total: number }
 
 const jobs = ref<Job[]>([])
 const jobsLoading = ref(true)
+
+// ---------------------------------------------------------------------------
+// State — sync groups this agent is a member of
+// ---------------------------------------------------------------------------
+
+const syncGroups = ref<SyncGroup[]>([])
+
+// The agent's own membership of each group, for its role and status.
+const syncMemberships = computed(() =>
+    syncGroups.value.flatMap((g) => {
+        const member = g.members.find((m) => m.agent_id === agentId)
+        return member ? [{ group: g, member }] : []
+    })
+)
 
 // ---------------------------------------------------------------------------
 // State — metrics history (rolling 10 points, one per heartbeat)
@@ -159,6 +174,17 @@ async function fetchJobs() {
         // Non-fatal — jobs section just stays empty
     } finally {
         jobsLoading.value = false
+    }
+}
+
+async function fetchSyncGroups() {
+    try {
+        const res = await api<ApiResponse<PaginatedResponse<SyncGroup>>>(
+            `/api/v1/sync-groups?agent_id=${agentId}&limit=100&offset=0`
+        )
+        syncGroups.value = res.data.items
+    } catch {
+        // Non-fatal — the file sync section just lists no groups
     }
 }
 
@@ -298,7 +324,7 @@ const latestMetrics = computed(() => {
 // ---------------------------------------------------------------------------
 
 onMounted(async () => {
-    await Promise.all([fetchAgent(), fetchJobs()])
+    await Promise.all([fetchAgent(), fetchJobs(), fetchSyncGroups()])
     subscribe()
 })
 
@@ -343,7 +369,7 @@ onUnmounted(() => {
 
             <!-- Actions -->
             <div v-if="!loading && mergedAgent" class="flex items-center gap-2">
-                <Button variant="outline" size="icon" aria-label="Refresh" @click="fetchAgent(); fetchJobs()">
+                <Button variant="outline" size="icon" aria-label="Refresh" @click="fetchAgent(); fetchJobs(); fetchSyncGroups()">
                     <RefreshCw class="w-4 h-4" />
                 </Button>
                 <Button v-if="authStore.isAdmin" variant="outline" size="sm" @click="editSheetOpen = true">
@@ -467,6 +493,43 @@ onUnmounted(() => {
             </div>
             <p class="text-xs text-muted-foreground">
                 Updated every 30 seconds via heartbeat. Chart shows the last {{ MAX_POINTS }} readings.
+            </p>
+        </div>
+
+        <!-- File sync -->
+        <div v-if="!loading && mergedAgent" class="border rounded-md p-4 flex flex-col gap-3" data-testid="agent-file-sync">
+            <p class="text-sm font-medium">File Sync</p>
+            <div class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-3">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs text-muted-foreground">Enabled</span>
+                    <span class="text-sm font-medium">{{ mergedAgent.sync_enabled ? 'Yes' : 'No' }}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-xs text-muted-foreground">Can be a hub</span>
+                    <span class="text-sm font-medium">{{ mergedAgent.sync_hub ? 'Yes' : 'No' }}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-xs text-muted-foreground">Syncthing</span>
+                    <span class="text-sm font-mono font-medium">{{ mergedAgent.sync_version || '—' }}</span>
+                </div>
+            </div>
+
+            <ul v-if="syncMemberships.length > 0" class="flex flex-col gap-2">
+                <li v-for="{ group, member } in syncMemberships" :key="group.id" class="flex items-center gap-2 text-sm">
+                    <RouterLink :to="`/sync/${group.id}`" class="font-medium hover:underline">{{ group.name }}</RouterLink>
+                    <Badge variant="outline" class="font-normal">{{ member.role === 'hub' ? 'Hub' : 'Spoke' }}</Badge>
+                    <Badge :variant="memberStatus(member).variant" :class="memberStatus(member).class">
+                        {{ memberStatus(member).label }}
+                    </Badge>
+                    <span v-if="member.path" class="font-mono text-xs text-muted-foreground truncate">{{ member.path }}</span>
+                </li>
+            </ul>
+            <p v-else-if="mergedAgent.sync_enabled" class="text-sm text-muted-foreground">
+                This agent is not a member of any sync group.
+            </p>
+            <p v-else class="text-sm text-muted-foreground">
+                File sync is off on this agent. Start it with <code>ARKEEP_SYNC_ENABLED=true</code> to add it to a
+                sync group.
             </p>
         </div>
 

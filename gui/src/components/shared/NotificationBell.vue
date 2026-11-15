@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { Bell, CheckCheck, AlertTriangle, WifiOff } from '@lucide/vue'
+import { Bell, CheckCheck, AlertTriangle, WifiOff, FolderSync, Unplug } from '@lucide/vue'
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -36,6 +36,9 @@ function typeIcon(type: string): IconComponent {
     if (type === 'job_success') return CheckCheck
     if (type === 'job_failure') return AlertTriangle
     if (type === 'agent_offline') return WifiOff
+    if (type === 'sync_error') return AlertTriangle
+    if (type === 'sync_conflict') return FolderSync
+    if (type === 'sync_hub_unreachable') return Unplug
     return Bell
 }
 
@@ -43,6 +46,9 @@ function typeIconClass(type: string): string {
     if (type === 'job_success') return 'text-green-500 dark:text-green-400'
     if (type === 'job_failure') return 'text-destructive'
     if (type === 'agent_offline') return 'text-orange-500 dark:text-orange-400'
+    if (type === 'sync_error') return 'text-destructive'
+    if (type === 'sync_conflict') return 'text-amber-500 dark:text-amber-400'
+    if (type === 'sync_hub_unreachable') return 'text-orange-500 dark:text-orange-400'
     return 'text-muted-foreground'
 }
 

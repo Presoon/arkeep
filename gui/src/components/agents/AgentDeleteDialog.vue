@@ -2,8 +2,8 @@
 // AgentDeleteDialog.vue — Confirms the deletion of an agent.
 //
 // An agent that policies back up on, or that destinations use as their
-// maintenance agent, cannot be deleted: those would stop running without
-// any error. The dialog loads what depends on the agent when it opens, lists
+// maintenance agent, or that is a member of a sync group, cannot be deleted:
+// those would stop running without any error. The dialog loads what depends on the agent when it opens, lists
 // it with links, and keeps Delete disabled until nothing is left. The server
 // enforces the same rule (409).
 import { ref, watch } from 'vue'
@@ -19,7 +19,7 @@ import { api, apiErrorMessage } from '@/services/api'
 import type { ApiResponse } from '@/types'
 
 interface UsageRef { id: string; name: string }
-interface AgentUsage { policies: UsageRef[]; destinations: UsageRef[] }
+interface AgentUsage { policies: UsageRef[]; destinations: UsageRef[]; sync_groups: UsageRef[] }
 
 const props = defineProps<{
     open: boolean
@@ -36,7 +36,8 @@ const loading = ref(false)
 const deleting = ref(false)
 const error = ref<string | null>(null)
 
-const inUse = () => !!usage.value && (usage.value.policies.length > 0 || usage.value.destinations.length > 0)
+const inUse = () => !!usage.value &&
+    (usage.value.policies.length > 0 || usage.value.destinations.length > 0 || usage.value.sync_groups.length > 0)
 
 async function loadUsage(id: string): Promise<void> {
     usage.value = null
@@ -44,7 +45,8 @@ async function loadUsage(id: string): Promise<void> {
     loading.value = true
     try {
         const res = await api<ApiResponse<AgentUsage>>(`/api/v1/agents/${id}/usage`)
-        usage.value = res.data
+        // A server that predates file sync does not list sync groups.
+        usage.value = { ...res.data, sync_groups: res.data.sync_groups ?? [] }
     } catch (e) {
         error.value = apiErrorMessage(e, 'Failed to check what uses this agent.')
     } finally {
@@ -116,6 +118,14 @@ async function confirmDelete(): Promise<void> {
                     <ul class="mt-1 list-disc pl-5">
                         <li v-for="d in usage.destinations" :key="d.id">
                             <RouterLink :to="`/destinations/${d.id}`" class="hover:underline">{{ d.name }}</RouterLink>
+                        </li>
+                    </ul>
+                </div>
+                <div v-if="usage.sync_groups.length > 0">
+                    <p class="font-medium">Sync groups it is a member of</p>
+                    <ul class="mt-1 list-disc pl-5">
+                        <li v-for="g in usage.sync_groups" :key="g.id">
+                            <RouterLink :to="`/sync/${g.id}`" class="hover:underline">{{ g.name }}</RouterLink>
                         </li>
                     </ul>
                 </div>

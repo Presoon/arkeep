@@ -57,6 +57,7 @@ const ACTION_OPTIONS = [
     { value: 'snapshot.',     label: 'Snapshots' },
     { value: 'agent.',        label: 'Agents' },
     { value: 'destination.',  label: 'Destinations' },
+    { value: 'sync_group.',   label: 'File sync' },
     { value: 'user.',         label: 'Users' },
     { value: 'settings.',     label: 'Settings' },
 ]
@@ -72,6 +73,7 @@ function actionBadgeClass(action: string): string {
     if (action.startsWith('snapshot.'))    return 'bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/20'
     if (action.startsWith('agent.'))       return 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/20'
     if (action.startsWith('destination.')) return 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
+    if (action.startsWith('sync_group.'))  return 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/20'
     if (action.startsWith('user.'))        return 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20'
     if (action.startsWith('settings.'))    return 'bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/20'
     return 'bg-muted text-muted-foreground border-border'

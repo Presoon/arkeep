@@ -141,6 +141,26 @@ const routes: RouteRecordRaw[] = [
         ],
       },
 
+      // File sync
+      {
+        path: 'sync',
+        meta: { breadcrumb: 'File Sync' },
+        children: [
+          {
+            path: '',
+            name: 'sync-groups',
+            component: () => import('@/pages/sync/SyncGroupsPage.vue'),
+          },
+          {
+            path: ':id',
+            name: 'sync-group-detail',
+            component: () => import('@/pages/sync/SyncGroupDetailPage.vue'),
+            props: true,
+            meta: { breadcrumb: 'Sync Group Details' },
+          },
+        ],
+      },
+
       // Snapshots
       {
         path: 'snapshots',

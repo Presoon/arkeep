@@ -102,6 +102,11 @@ export interface Agent {
   // identity_bound is true once the agent registered with its mTLS client
   // certificate; RPCs from any other certificate are refused.
   identity_bound: boolean
+  // File sync: sync_enabled when the agent runs with file sync, sync_hub when
+  // it can also be the hub of a sync group, sync_version its Syncthing version.
+  sync_enabled: boolean
+  sync_hub: boolean
+  sync_version: string
   last_seen_at: string | null
   created_at: string
   updated_at: string
@@ -311,6 +316,53 @@ export interface Job {
   retention_tags?: JobRetentionTag[]
 }
 
+// ─── File sync ────────────────────────────────────────────────────────────────
+
+export type SyncMemberMode = 'sendreceive' | 'sendonly' | 'receiveonly'
+
+// '' until the agent first reports on the folder.
+export type SyncMemberState = '' | 'idle' | 'scanning' | 'syncing' | 'paused' | 'error' | 'needs_confirmation'
+
+// SyncGroup is a folder kept in sync between agents through one hub, which
+// stores an encrypted copy and relays changes to the spokes.
+export interface SyncGroup {
+  id: string
+  name: string
+  folder_id: string
+  paused: boolean
+  ignore_patterns: string[]
+  versioning_days: number // 0 = replaced and deleted files are not kept
+  created_at: string
+  updated_at: string
+  members: SyncGroupMember[] // hub first
+}
+
+export interface SyncGroupMember {
+  id: string
+  agent_id: string
+  agent_name: string
+  agent_status: string // online | offline
+  role: 'hub' | 'spoke'
+  path: string // '' for the hub
+  mode: SyncMemberMode
+  // bootstrapped: the first full sync completed; until then the member is
+  // receive-only so it cannot overwrite the group with a partial folder.
+  bootstrapped: boolean
+  // allow_existing: an admin confirmed that files already in path may be
+  // merged into the group.
+  allow_existing: boolean
+  state: SyncMemberState
+  error: string
+  need_items: number
+  need_bytes: number
+  global_bytes: number
+  conflicts: number
+  conflict_paths: string[]
+  hub_connected: boolean
+  status_at: string | null
+  last_synced_at: string | null
+}
+
 // ─── Snapshot Browse ──────────────────────────────────────────────────────────
 
 export interface SnapshotFileEntry {
@@ -357,7 +409,7 @@ export interface Snapshot {
 // GET /api/v1/notifications.
 export interface Notification {
   id: string
-  type: string       // "job_success" | "job_failure" | "agent_offline"
+  type: string       // "job_success" | "job_failure" | "agent_offline" | "sync_error" | …
   title: string
   body: string
   payload: string    // JSON string with extra event context
@@ -393,6 +445,8 @@ export interface NotificationSettings {
   job_failure: boolean
   agent_offline: boolean
   agent_online: boolean
+  // sync_error, sync_conflict and sync_hub_unreachable
+  sync_issue: boolean
   // Event notifications by email; the webhook has its own switch.
   email_enabled: boolean
 }

@@ -48,3 +48,41 @@ export function integerInRange(min: number, max: number) {
       .max(max, message),
   )
 }
+
+// MAX_SYNC_VERSIONING_DAYS mirrors filesync.MaxVersioningDays: how long a sync
+// group may keep replaced and deleted files.
+export const MAX_SYNC_VERSIONING_DAYS = 3650
+
+// syncPathSchema mirrors filesync.ValidatePath. The path belongs to another
+// machine, so it is absolute when it is a Unix path or a Windows drive path.
+export const syncPathSchema = z.string().superRefine((path, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', message })
+  if (path === '') return issue('Path is required')
+  if (path.trim() !== path) return issue('Path must not start or end with spaces')
+  if (path.length > 4096) return issue('Path must not exceed 4096 characters')
+  if (!path.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(path)) {
+    return issue('Path must be absolute, e.g. /data/files or C:\\Users\\me\\files')
+  }
+  if (path.split(/[\\/]/).includes('..')) issue('Path must not contain ".."')
+})
+
+// parseIgnorePatterns turns the one-per-line textarea of a sync group into its
+// patterns, dropping blank lines.
+export function parseIgnorePatterns(text: string): string[] {
+  return text.split('\n').map((line) => line.trim()).filter((line) => line !== '')
+}
+
+// ignorePatternsSchema mirrors filesync.ValidateIgnorePatterns on the textarea
+// text. #include would make Syncthing read a file of the agent's host.
+export const ignorePatternsSchema = z.string().superRefine((text, ctx) => {
+  for (const p of parseIgnorePatterns(text)) {
+    if (p.length > 1024) {
+      ctx.addIssue({ code: 'custom', message: 'An ignore pattern must not exceed 1024 characters' })
+      return
+    }
+    if (p.startsWith('#include')) {
+      ctx.addIssue({ code: 'custom', message: 'Ignore patterns must not use #include' })
+      return
+    }
+  }
+})
